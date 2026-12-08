@@ -9,7 +9,7 @@
 ## Phase 1
 
 - [x] Compile the preliminary console prototype in Release with built-in analyzers and warnings as errors; exercise safe commands.
-- [ ] Complete lifecycle review and meaningful simulated tests: verify listener timing, callback races, cancellation, stop confirmation and cleanup against the actual WinRT projection before any radio test.
+- [x] Exercise managed publisher startup, failure, cancellation, callback ordering and bounded stop behavior in simulations; WinRT and driver behavior remain for physical validation.
 - [x] Exercise connection-slot concurrency, stalled operations, redaction and late disposal with a package-free simulation harness; these tests do not cover the full publisher lifecycle.
 - [ ] Request explicit approval for a scoped AP start/stop test, explaining possible disruption and recovery.
 - [ ] Record real publisher status, tablet authentication and clean shutdown.
