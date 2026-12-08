@@ -1,0 +1,13 @@
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+*.log
+*.dmp
+*.pfx
+*.p12
+*.key
+secrets.json
+recovery-journal.json
+TestResults/
