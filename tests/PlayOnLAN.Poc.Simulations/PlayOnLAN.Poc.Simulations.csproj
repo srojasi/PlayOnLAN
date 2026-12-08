@@ -8,5 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/PlayOnLAN.Poc/ConnectionSlot.cs" Link="ConnectionSlot.cs" />
+    <Compile Include="../../src/PlayOnLAN.Poc/PublisherCoordinator.cs" Link="PublisherCoordinator.cs" />
   </ItemGroup>
 </Project>
