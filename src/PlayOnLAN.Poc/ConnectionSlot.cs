@@ -43,7 +43,7 @@ internal sealed class ConnectionSlot
         catch (Exception error)
         {
             // Exception messages can contain credentials or device identifiers.
-            Console.Error.WriteLine($"Connection operation failed: {error.GetType().Name} (0x{error.HResult:X8}).");
+            SafeLog.Error($"Connection operation failed: {error.GetType().Name} (0x{error.HResult:X8}).");
         }
         finally
         {
@@ -77,7 +77,24 @@ internal sealed class ConnectionSlot
         catch (Exception error)
         {
             lock (sync) cleanupFailed = true;
-            Console.Error.WriteLine($"Connection cleanup failed: {error.GetType().Name} (0x{error.HResult:X8}).");
+            SafeLog.Error($"Connection cleanup failed: {error.GetType().Name} (0x{error.HResult:X8}).");
         }
+    }
+}
+
+internal static class SafeLog
+{
+    // A closed diagnostic stream must not prevent cleanup or fault an event task.
+    public static void Error(string message)
+    {
+        try { Console.Error.WriteLine(message); }
+        catch (IOException) { }
+        catch (ObjectDisposedException) { }
+    }
+    public static void Info(string message)
+    {
+        try { Console.WriteLine(message); }
+        catch (IOException) { }
+        catch (ObjectDisposedException) { }
     }
 }

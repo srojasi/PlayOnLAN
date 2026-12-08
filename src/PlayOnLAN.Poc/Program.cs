@@ -48,9 +48,9 @@ internal sealed class LegacySession : IDisposable
     private readonly WiFiDirectAdvertisementPublisher publisher = new();
     private readonly WiFiDirectConnectionListener listener = new();
     private readonly ConnectionSlot clients = new();
-    private readonly TaskCompletionSource stop = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly TaskCompletionSource publisherStopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private bool startAttempted;
+    private readonly PublisherCoordinator lifecycle;
+
+    public LegacySession() => lifecycle = new PublisherCoordinator(() => { clients.Stop(); });
 
     public async Task RunAsync()
     {
@@ -66,67 +66,67 @@ internal sealed class LegacySession : IDisposable
         try
         {
             Console.WriteLine("Starting publisher; success is not proof of a usable AP.");
-            startAttempted = true;
-            publisher.Start();
+            if (!lifecycle.TryStart(() => { publisher.Start(); return Task.CompletedTask; }))
+                return;
             Console.WriteLine("SSID: PlayOnLAN. Type reveal to display password, or stop to exit.");
             using var sessionTimeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-            using var timeoutRegistration = sessionTimeout.Token.Register(() => stop.TrySetResult());
-            while (!stop.Task.IsCompleted)
+            using var timeoutRegistration = sessionTimeout.Token.Register(RequestStop);
+            while (!lifecycle.StopRequested.IsCompleted)
             {
                 // Isolate blocking console input so cancellation can request shutdown.
                 Task<string?> input = Task.Run(Console.ReadLine);
-                if (await Task.WhenAny(input, stop.Task) == stop.Task) break;
+                if (await Task.WhenAny(input, lifecycle.StopRequested) == lifecycle.StopRequested) break;
                 string? command = await input;
-                if (command is null || command.Equals("stop", StringComparison.OrdinalIgnoreCase)) break;
+                if (command is null || command.Equals("stop", StringComparison.OrdinalIgnoreCase)) { RequestStop(); break; }
                 if (command.Equals("reveal", StringComparison.OrdinalIgnoreCase))
                     Console.WriteLine($"Password: {password}");
             }
         }
         finally
         {
-            Console.CancelKeyPress -= OnCancel;
-            listener.ConnectionRequested -= OnConnectionRequested;
+            RequestStop();
+            bool eventCleanupFailed = !await PublisherCoordinator.DetachAsync(
+                () => listener.ConnectionRequested -= OnConnectionRequested, TimeSpan.FromSeconds(10));
+            if (eventCleanupFailed) SafeLog.Error("Listener event cleanup failed or timed out.");
             var cleanup = clients.Stop();
             if (cleanup.Pending || cleanup.CleanupFailed)
-                Console.Error.WriteLine("Client cleanup incomplete or pending; recovery may be required.");
+                SafeLog.Error("Client cleanup incomplete or pending; recovery may be required.");
+            ShutdownOutcome outcome = ShutdownOutcome.RecoveryRequired;
             try
             {
-                if (startAttempted)
-                {
-                    Console.WriteLine("Stop requested; waiting for publisher confirmation.");
-                    Task requestStop = Task.Run(publisher.Stop);
-                    Task first = await Task.WhenAny(requestStop, Task.Delay(TimeSpan.FromSeconds(10)));
-                    if (first == requestStop)
-                    {
-                        await requestStop;
-                        if (await Task.WhenAny(publisherStopped.Task, Task.Delay(TimeSpan.FromSeconds(10))) == publisherStopped.Task)
-                            Console.WriteLine("Publisher reported Stopped.");
-                        else
-                            Console.Error.WriteLine("Publisher stop not confirmed; recovery may be required.");
-                    }
-                    else
-                    {
-                        Console.Error.WriteLine("Publisher stop request timed out; recovery may be required.");
-                        _ = ObserveLateStopAsync(requestStop);
-                    }
-                }
+                SafeLog.Info("Stop requested; waiting for publisher confirmation.");
+                outcome = await lifecycle.StopAsync(
+                    () => { publisher.Stop(); return Task.CompletedTask; }, TimeSpan.FromSeconds(10),
+                    eventCleanupFailed || cleanup.Pending || cleanup.CleanupFailed);
             }
             catch (Exception error)
             {
-                Console.Error.WriteLine($"Publisher stop failed: {error.GetType().Name} (0x{error.HResult:X8}); recovery may be required.");
+                SafeLog.Error($"Publisher stop failed: {error.GetType().Name} (0x{error.HResult:X8}); recovery may be required.");
+                Environment.ExitCode = 1;
             }
             finally
             {
-                publisher.StatusChanged -= OnStatusChanged;
+                if (!await PublisherCoordinator.DetachAsync(
+                    () => publisher.StatusChanged -= OnStatusChanged, TimeSpan.FromSeconds(10)))
+                {
+                    SafeLog.Error("Publisher event cleanup failed or timed out; recovery may be required.");
+                    outcome = ShutdownOutcome.RecoveryRequired;
+                }
+                Console.CancelKeyPress -= OnCancel;
             }
+            if (outcome == ShutdownOutcome.Confirmed) SafeLog.Info("Publisher reported Stopped; managed cleanup confirmed.");
+            else if (outcome == ShutdownOutcome.NotStarted) SafeLog.Info("Publisher was not started.");
+            else { SafeLog.Error($"{lifecycle.FailureReason} Recovery required; check Wi-Fi in Windows Settings."); Environment.ExitCode = 1; }
         }
     }
 
     private void OnCancel(object? sender, ConsoleCancelEventArgs e)
     {
         e.Cancel = true;
-        stop.TrySetResult();
+        RequestStop();
     }
+
+    private void RequestStop() { clients.Stop(); lifecycle.RequestStop(); }
 
     private void OnStatusChanged(WiFiDirectAdvertisementPublisher sender,
         WiFiDirectAdvertisementPublisherStatusChangedEventArgs args)
@@ -134,17 +134,15 @@ internal sealed class LegacySession : IDisposable
         try
         {
             Console.WriteLine($"Publisher: {args.Status}; error: {args.Error}");
-            if (args.Status == WiFiDirectAdvertisementPublisherStatus.Stopped)
-            {
-                publisherStopped.TrySetResult();
-                stop.TrySetResult();
-            }
-            if (args.Status == WiFiDirectAdvertisementPublisherStatus.Aborted) stop.TrySetResult();
+            if (args.Status == WiFiDirectAdvertisementPublisherStatus.Started) lifecycle.Notice(PublisherNotice.Started);
+            if (args.Status == WiFiDirectAdvertisementPublisherStatus.Stopped) { clients.Stop(); lifecycle.Notice(PublisherNotice.Stopped); }
+            if (args.Status == WiFiDirectAdvertisementPublisherStatus.Aborted) { clients.Stop(); lifecycle.Notice(PublisherNotice.Aborted); }
         }
         catch (Exception error)
         {
-            Console.Error.WriteLine($"Publisher callback failed: {error.GetType().Name} (0x{error.HResult:X8}).");
-            stop.TrySetResult();
+            SafeLog.Error($"Publisher callback failed: {error.GetType().Name} (0x{error.HResult:X8}).");
+            clients.Stop();
+            lifecycle.Fail();
         }
     }
 
@@ -174,14 +172,8 @@ internal sealed class LegacySession : IDisposable
         catch (Exception ex)
         {
             // Avoid printing exception messages, device identifiers or credentials.
-            Console.Error.WriteLine($"Connection processing failed: {ex.GetType().Name} (0x{ex.HResult:X8}).");
+            SafeLog.Error($"Connection processing failed: {ex.GetType().Name} (0x{ex.HResult:X8}).");
         }
-    }
-
-    private static async Task ObserveLateStopAsync(Task task)
-    {
-        try { await task; }
-        catch (Exception error) { Console.Error.WriteLine($"Late publisher stop failed: {error.GetType().Name} (0x{error.HResult:X8})."); }
     }
 
     public void Dispose()
