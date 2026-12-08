@@ -11,3 +11,4 @@
 secrets.json
 recovery-journal.json
 TestResults/
+.local/hardware-test/
