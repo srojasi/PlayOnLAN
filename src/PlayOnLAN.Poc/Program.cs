@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Net.NetworkInformation;
 using System.Text;
 using Windows.Devices.WiFiDirect;
+using PlayOnLAN.Poc;
 
 // REVIEW ARTIFACT: compiled, but not hardware-validated or authorized for radio operation.
 // The user must approve each actual AP start/stop test separately.
@@ -46,12 +47,9 @@ internal sealed class LegacySession : IDisposable
 {
     private readonly WiFiDirectAdvertisementPublisher publisher = new();
     private readonly WiFiDirectConnectionListener listener = new();
-    private readonly SemaphoreSlim gate = new(1, 1);
-    private readonly List<WiFiDirectDevice> clients = [];
+    private readonly ConnectionSlot clients = new();
     private readonly TaskCompletionSource stop = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource publisherStopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly CancellationTokenSource connectionCancellation = new();
-    private bool stopping;
     private bool startAttempted;
 
     public async Task RunAsync()
@@ -88,33 +86,37 @@ internal sealed class LegacySession : IDisposable
         {
             Console.CancelKeyPress -= OnCancel;
             listener.ConnectionRequested -= OnConnectionRequested;
-            connectionCancellation.Cancel();
-            await gate.WaitAsync();
+            var cleanup = clients.Stop();
+            if (cleanup.Pending || cleanup.CleanupFailed)
+                Console.Error.WriteLine("Client cleanup incomplete or pending; recovery may be required.");
             try
             {
-                stopping = true;
-                try
+                if (startAttempted)
                 {
-                    if (startAttempted)
+                    Console.WriteLine("Stop requested; waiting for publisher confirmation.");
+                    Task requestStop = Task.Run(publisher.Stop);
+                    Task first = await Task.WhenAny(requestStop, Task.Delay(TimeSpan.FromSeconds(10)));
+                    if (first == requestStop)
                     {
-                        publisher.Stop();
-                        if (await Task.WhenAny(publisherStopped.Task, Task.Delay(TimeSpan.FromSeconds(10))) != publisherStopped.Task)
-                            Console.Error.WriteLine("Publisher stop was not confirmed within 10 seconds; manual recovery may be needed.");
+                        await requestStop;
+                        if (await Task.WhenAny(publisherStopped.Task, Task.Delay(TimeSpan.FromSeconds(10))) == publisherStopped.Task)
+                            Console.WriteLine("Publisher reported Stopped.");
+                        else
+                            Console.Error.WriteLine("Publisher stop not confirmed; recovery may be required.");
+                    }
+                    else
+                    {
+                        Console.Error.WriteLine("Publisher stop request timed out; recovery may be required.");
+                        _ = ObserveLateStopAsync(requestStop);
                     }
                 }
-                finally
-                {
-                    foreach (WiFiDirectDevice client in clients)
-                    {
-                        client.ConnectionStatusChanged -= OnClientStatusChanged;
-                        client.Dispose();
-                    }
-                    clients.Clear();
-                }
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine($"Publisher stop failed: {error.GetType().Name} (0x{error.HResult:X8}); recovery may be required.");
             }
             finally
             {
-                gate.Release();
                 publisher.StatusChanged -= OnStatusChanged;
             }
         }
@@ -129,43 +131,45 @@ internal sealed class LegacySession : IDisposable
     private void OnStatusChanged(WiFiDirectAdvertisementPublisher sender,
         WiFiDirectAdvertisementPublisherStatusChangedEventArgs args)
     {
-        Console.WriteLine($"Publisher: {args.Status}; error: {args.Error}");
-        if (args.Status is WiFiDirectAdvertisementPublisherStatus.Stopped or WiFiDirectAdvertisementPublisherStatus.Aborted)
-            publisherStopped.TrySetResult();
-        if (args.Status == WiFiDirectAdvertisementPublisherStatus.Aborted) stop.TrySetResult();
+        try
+        {
+            Console.WriteLine($"Publisher: {args.Status}; error: {args.Error}");
+            if (args.Status == WiFiDirectAdvertisementPublisherStatus.Stopped)
+            {
+                publisherStopped.TrySetResult();
+                stop.TrySetResult();
+            }
+            if (args.Status == WiFiDirectAdvertisementPublisherStatus.Aborted) stop.TrySetResult();
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"Publisher callback failed: {error.GetType().Name} (0x{error.HResult:X8}).");
+            stop.TrySetResult();
+        }
     }
 
-    private async void OnConnectionRequested(WiFiDirectConnectionListener sender,
+    private void OnConnectionRequested(WiFiDirectConnectionListener sender,
         WiFiDirectConnectionRequestedEventArgs args)
     {
         try
         {
-            using var request = args.GetConnectionRequest();
-            await gate.WaitAsync();
-            try
+            var request = args.GetConnectionRequest();
+            if (!clients.TryBegin(async () =>
             {
-                if (stopping) return;
-                // Limit this experiment to one retained client until cleanup is validated.
-                if (clients.Count != 0)
+                using (request)
                 {
-                    Console.WriteLine("A client is already retained; restart to test another.");
-                    return;
+                    WiFiDirectDevice? device = await WiFiDirectDevice.FromIdAsync(request.DeviceInformation.Id);
+                    if (device is null) return null;
+                    try
+                    {
+                        Console.WriteLine($"Client status: {device.ConnectionStatus}");
+                        foreach (var endpoint in device.GetConnectionEndpointPairs())
+                            Console.WriteLine($"Connection local endpoint: {endpoint.LocalHostName?.CanonicalName ?? "unknown"}");
+                        return device;
+                    }
+                    catch { device.Dispose(); throw; }
                 }
-                using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(connectionCancellation.Token);
-                requestTimeout.CancelAfter(TimeSpan.FromSeconds(15));
-                WiFiDirectDevice? device = await WiFiDirectDevice.FromIdAsync(request.DeviceInformation.Id).AsTask(requestTimeout.Token);
-                if (device is null)
-                {
-                    Console.WriteLine("Client connection could not be opened.");
-                    return;
-                }
-                clients.Add(device);
-                device.ConnectionStatusChanged += OnClientStatusChanged;
-                Console.WriteLine($"Client status: {device.ConnectionStatus}");
-                foreach (var endpoint in device.GetConnectionEndpointPairs())
-                    Console.WriteLine($"Connection local endpoint: {endpoint.LocalHostName?.CanonicalName ?? "unknown"}");
-            }
-            finally { gate.Release(); }
+            }, out _)) request.Dispose();
         }
         catch (Exception ex)
         {
@@ -174,12 +178,14 @@ internal sealed class LegacySession : IDisposable
         }
     }
 
-    private static void OnClientStatusChanged(WiFiDirectDevice sender, object args) =>
-        Console.WriteLine($"Client status: {sender.ConnectionStatus}");
+    private static async Task ObserveLateStopAsync(Task task)
+    {
+        try { await task; }
+        catch (Exception error) { Console.Error.WriteLine($"Late publisher stop failed: {error.GetType().Name} (0x{error.HResult:X8})."); }
+    }
 
     public void Dispose()
     {
-        // The gate is intentionally not disposed: callbacks already queued by WinRT may
-        // still arrive after unsubscription and must be able to observe the stop flag.
+        // WinRT publisher and listener do not implement IDisposable.
     }
 }
