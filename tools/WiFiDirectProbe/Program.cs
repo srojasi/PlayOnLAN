@@ -3,6 +3,12 @@ using System.Diagnostics;
 using System.Text;
 using Windows.Devices.WiFiDirect;
 
+if (args.Length == 1 && args[0] is "diagnose-credentials" or "start-default" or "start-explicit")
+{
+    using var diagnosticProbe = new ReferenceProbe(args[0]);
+    Environment.ExitCode = diagnosticProbe.Run();
+    return;
+}
 if (args.Length != 1 || args[0] != "start")
 {
     Console.WriteLine("Reference probe: use start only after separate approval. No AP started.");
@@ -35,6 +41,9 @@ internal sealed class ReferenceProbe : IDisposable
     private volatile bool aborted;
     private volatile bool failure;
     private int pendingClients;
+    private readonly string mode;
+
+    public ReferenceProbe(string mode = "start") => this.mode = mode;
 
     private void Log(string text) => Console.WriteLine($"[+{clock.ElapsedMilliseconds} ms; thread={Environment.CurrentManagedThreadId}; apartment={Thread.CurrentThread.GetApartmentState()}] {text}");
     private void Error(string label, Exception ex) => Log($"{label}: {ex.GetType().Name}, HRESULT=0x{ex.HResult:X8}");
@@ -83,17 +92,35 @@ internal sealed class ReferenceProbe : IDisposable
         {
             Log("Creating publisher; Windows-generated SSID and passphrase will be retained.");
             publisher = new WiFiDirectAdvertisementPublisher();
+            Log("Publisher instantiated successfully.");
+            if (mode == "diagnose-credentials")
+            {
+                DiagnoseCredentials();
+                ready.Set();
+                return;
+            }
             publisher.StatusChanged += StatusChanged;
             var ad = publisher.Advertisement;
+            Log("Advertisement obtained.");
             ad.IsAutonomousGroupOwnerEnabled = true;
-            ad.LegacySettings.IsEnabled = true;
-            string ssid = ad.LegacySettings.Ssid;
-            password = ad.LegacySettings.Passphrase?.Password;
-            if (string.IsNullOrWhiteSpace(ssid) || Encoding.UTF8.GetByteCount(ssid) > 32 ||
-                string.IsNullOrEmpty(password) || password.Length is < 8 or > 63 || password.Any(c => c < 32 || c > 126))
+            Log("Autonomous GO enabled.");
+            var legacy = ad.LegacySettings;
+            Log("LegacySettings obtained.");
+            legacy.IsEnabled = true;
+            Log("Legacy mode enabled.");
+            if (mode == "start-explicit")
             {
-                Log("Generated credentials are absent or invalid; refusing to start."); failure = true; ready.Set(); return;
+                legacy.Ssid = "PlayOnLAN-Probe";
+                password = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+                var credential = legacy.Passphrase;
+                credential.Password = password;
+                legacy.Passphrase = credential;
             }
+            string ssid = legacy.Ssid;
+            var initialCredential = legacy.Passphrase;
+            password = initialCredential?.Password;
+            ReportCredential("Immediately before Start", ssid, password);
+            if (!IsValid(ssid, password)) { Log("Credential validation failed; Start was not invoked."); failure = true; ready.Set(); return; }
             Log($"Generated credentials present and validated; SSID UTF-8 bytes={Encoding.UTF8.GetByteCount(ssid)}, passphrase length={password.Length}; characters valid=yes. Publisher before Start: {publisher.Status} ({(int)publisher.Status}).");
             startedCall = true;
             publisher.Start();
@@ -108,6 +135,45 @@ internal sealed class ReferenceProbe : IDisposable
         }
         finally { stopped.Set(); }
     }
+
+    private void DiagnoseCredentials()
+    {
+        var ad = publisher!.Advertisement;
+        Snapshot("After Advertisement", ad);
+        ad.IsAutonomousGroupOwnerEnabled = true;
+        Snapshot("After autonomous GO enabled", ad);
+        var legacy = ad.LegacySettings;
+        Snapshot("After LegacySettings obtained", ad);
+        legacy.IsEnabled = true;
+        Snapshot("After Legacy mode enabled", ad);
+        var existing = legacy.Passphrase;
+        string generated = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+        existing.Password = generated;
+        ReportCredential("Mutation A: existing PasswordCredential.Password", legacy.Ssid, existing.Password);
+        legacy.Passphrase = existing;
+        ReportCredential("Mutation B: existing credential reassigned", legacy.Ssid, legacy.Passphrase?.Password);
+        var replacement = new Windows.Security.Credentials.PasswordCredential { Password = generated };
+        legacy.Passphrase = replacement;
+        ReportCredential("Mutation C: new PasswordCredential assigned", legacy.Ssid, legacy.Passphrase?.Password);
+        Log("Diagnostic only: publisher Start was not invoked.");
+    }
+
+    private void Snapshot(string stage, WiFiDirectAdvertisement ad)
+    {
+        try { ReportCredential(stage, ad.LegacySettings.Ssid, ad.LegacySettings.Passphrase?.Password); }
+        catch (Exception ex) { Error($"{stage} property read failed", ex); }
+        Log($"{stage} flags: autonomousGO={ad.IsAutonomousGroupOwnerEnabled}; legacyEnabled={ad.LegacySettings.IsEnabled}; discoverability={ad.ListenStateDiscoverability}.");
+    }
+
+    private void ReportCredential(string stage, string? ssid, string? value)
+    {
+        int bytes = ssid is null ? -1 : Encoding.UTF8.GetByteCount(ssid);
+        bool ssidValid = !string.IsNullOrWhiteSpace(ssid) && bytes <= 32;
+        bool passValid = value?.Length is >= 8 and <= 63 && value.All(c => c >= 32 && c <= 126);
+        Log($"{stage}: ssidNull={ssid is null}; ssidEmpty={ssid is { Length: 0 }}; ssidUtf8Bytes={bytes}; directPrefix={ssid?.StartsWith("DIRECT-", StringComparison.Ordinal) == true}; credentialNull={value is null}; credentialEmpty={value is { Length: 0 }}; passwordLength={value?.Length ?? -1}; passwordPredicateValid={passValid}; ssidPredicateValid={ssidValid}.");
+    }
+
+    private static bool IsValid(string? ssid, string? value) => !string.IsNullOrWhiteSpace(ssid) && Encoding.UTF8.GetByteCount(ssid) <= 32 && value is not null && value.Length is >= 8 and <= 63 && value.All(c => c >= 32 && c <= 126);
 
     private void StatusChanged(WiFiDirectAdvertisementPublisher sender, WiFiDirectAdvertisementPublisherStatusChangedEventArgs args)
     {

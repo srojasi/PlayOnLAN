@@ -10,6 +10,16 @@ $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
 dotnet build .\tools\WiFiDirectProbe\WiFiDirectProbe.csproj -c Release --no-restore
 ```
 
+Before any AP experiment, inspect credential initialization without starting the publisher:
+
+```powershell
+& 'C:\Users\Santiago\source\repos\PlayOnLAN\tools\WiFiDirectProbe\bin\Release\net10.0-windows10.0.19041.0\WiFiDirectProbe.exe' diagnose-credentials
+```
+
+This reads the generated values at successive configuration stages, then tests mutation, reassignment, and a newly constructed `PasswordCredential` in memory. It prints only null/empty flags, SSID byte length, DIRECT-prefix flag, password length, validation results and configuration flags. It never calls `Start`, persists a value, or prints a hash. This is the next diagnostic to run because the earlier C1 message did not identify which validation predicate failed. If WinRT property access throws, the output includes exception type and HRESULT. If the generated values are not yet available, do not infer that the hardware or radio failed.
+
+After reviewing those read-only observations, separate physical modes are available: `start-default` uses validated Windows-generated values; `start-explicit` uses a PlayOnLAN-Probe SSID and a fresh random 32-character hex credential, then reads it back before Start. Both activate a real access point and require separate authorization. No mode automatically retries. `diagnose-credentials` is the only new non-activating mode.
+
 Do not start until the user separately authorizes the real AP experiment and confirms that previous cleanup is complete. Confirm the ASUS adapter is unplugged and Windows Settings > Network & internet > Mobile hotspot is off. Keep Wi-Fi enabled. Keep the regular connection as agreed for the experiment. Make this guide available offline; a real AP may interrupt connectivity. No administrator shell or internet download is required.
 
 ```powershell
