@@ -3,7 +3,7 @@ using System.Diagnostics;
 using System.Text;
 using Windows.Devices.WiFiDirect;
 
-if (args.Length == 1 && args[0] is "diagnose-credentials" or "start-default" or "start-explicit")
+if (args.Length == 1 && args[0] is "diagnose-credentials" or "start-default" or "start-explicit" or "start-c3a" or "start-c3b" or "start-c4a" or "start-c4b")
 {
     using var diagnosticProbe = new ReferenceProbe(args[0]);
     Environment.ExitCode = diagnosticProbe.Run();
@@ -62,6 +62,7 @@ internal sealed class ReferenceProbe : IDisposable
                 if (!stopped.Wait(TimeSpan.FromSeconds(15))) Console.Error.WriteLine("Cleanup timed out; recovery required.");
                 return 1;
             }
+            if (mode == "diagnose-credentials") { stopped.Wait(TimeSpan.FromSeconds(1)); return failure ? 1 : 0; }
             Console.WriteLine("Commands: reveal, stop. Session limit: five minutes.");
             Task<string?> input = Task.Run(Console.ReadLine);
             Task timeout = Task.Delay(TimeSpan.FromMinutes(5));
@@ -108,20 +109,27 @@ internal sealed class ReferenceProbe : IDisposable
             Log("LegacySettings obtained.");
             legacy.IsEnabled = true;
             Log("Legacy mode enabled.");
-            if (mode == "start-explicit")
+            if (mode is "start-explicit" or "start-c3a" or "start-c3b" or "start-c4a" or "start-c4b")
             {
                 legacy.Ssid = "PlayOnLAN-Probe";
-                password = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+                password = mode == "start-c4b" ? CreateEightCharacterPassword() : Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
                 var credential = legacy.Passphrase;
                 credential.Password = password;
-                legacy.Passphrase = credential;
+                if (mode == "start-c4a")
+                {
+                    var replacement = new Windows.Security.Credentials.PasswordCredential { Password = password };
+                    legacy.Passphrase = replacement;
+                }
             }
+            if (mode == "start-c3a") ad.ListenStateDiscoverability = WiFiDirectAdvertisementListenStateDiscoverability.Normal;
+            if (mode == "start-c3b") ad.ListenStateDiscoverability = WiFiDirectAdvertisementListenStateDiscoverability.Intensive;
             string ssid = legacy.Ssid;
             var initialCredential = legacy.Passphrase;
             password = initialCredential?.Password;
             ReportCredential("Immediately before Start", ssid, password);
+            Log($"Selected mode={mode}; GO={ad.IsAutonomousGroupOwnerEnabled}; legacy={legacy.IsEnabled}; discoverability={ad.ListenStateDiscoverability}.");
             if (!IsValid(ssid, password)) { Log("Credential validation failed; Start was not invoked."); failure = true; ready.Set(); return; }
-            Log($"Generated credentials present and validated; SSID UTF-8 bytes={Encoding.UTF8.GetByteCount(ssid)}, passphrase length={password.Length}; characters valid=yes. Publisher before Start: {publisher.Status} ({(int)publisher.Status}).");
+            Log($"Credentials present and validated; SSID UTF-8 bytes={Encoding.UTF8.GetByteCount(ssid)}, passphrase length={password!.Length}; printable ASCII valid=yes. Publisher before Start: {publisher.Status} ({(int)publisher.Status}).");
             startedCall = true;
             publisher.Start();
             Log($"Start returned; publisher property: {publisher.Status} ({(int)publisher.Status}).");
@@ -134,6 +142,16 @@ internal sealed class ReferenceProbe : IDisposable
             if (startedCall) { lock (sync) closing = true; Shutdown(); }
         }
         finally { stopped.Set(); }
+    }
+
+    private static string CreateEightCharacterPassword()
+    {
+        const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        Span<byte> random = stackalloc byte[8];
+        System.Security.Cryptography.RandomNumberGenerator.Fill(random);
+        Span<char> result = stackalloc char[8];
+        for (int i = 0; i < result.Length; i++) result[i] = alphabet[random[i] % alphabet.Length];
+        return new string(result);
     }
 
     private void DiagnoseCredentials()
@@ -169,11 +187,17 @@ internal sealed class ReferenceProbe : IDisposable
     {
         int bytes = ssid is null ? -1 : Encoding.UTF8.GetByteCount(ssid);
         bool ssidValid = !string.IsNullOrWhiteSpace(ssid) && bytes <= 32;
-        bool passValid = value is { Length: >= 8 and <= 63 } && value.All(c => c >= 32 && c <= 126);
+        bool passValid = IsValidPassphrase(value);
         Log($"{stage}: ssidNull={ssid is null}; ssidEmpty={ssid is { Length: 0 }}; ssidUtf8Bytes={bytes}; directPrefix={ssid?.StartsWith("DIRECT-", StringComparison.Ordinal) == true}; credentialNull={value is null}; credentialEmpty={value is { Length: 0 }}; passwordLength={value?.Length ?? -1}; passwordPredicateValid={passValid}; ssidPredicateValid={ssidValid}.");
     }
 
-    private static bool IsValid(string? ssid, string? value) => !string.IsNullOrWhiteSpace(ssid) && Encoding.UTF8.GetByteCount(ssid) <= 32 && value is not null && value.Length is >= 8 and <= 63 && value.All(c => c >= 32 && c <= 126);
+    private static bool IsValid(string? ssid, string? value) => !string.IsNullOrWhiteSpace(ssid) && Encoding.UTF8.GetByteCount(ssid) <= 32 && IsValidPassphrase(value);
+
+    private static bool IsValidPassphrase(string? value)
+    {
+        if (value is null || value.Length is < 8 or > 63) return false;
+        return value.All(c => c >= 32 && c <= 126);
+    }
 
     private void StatusChanged(WiFiDirectAdvertisementPublisher sender, WiFiDirectAdvertisementPublisherStatusChangedEventArgs args)
     {

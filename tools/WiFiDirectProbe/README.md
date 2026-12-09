@@ -18,7 +18,28 @@ Before any AP experiment, inspect credential initialization without starting the
 
 This reads the generated values at successive configuration stages, then tests mutation, reassignment, and a newly constructed `PasswordCredential` in memory. It prints only null/empty flags, SSID byte length, DIRECT-prefix flag, password length, validation results and configuration flags. It never calls `Start`, persists a value, or prints a hash. This is the next diagnostic to run because the earlier C1 message did not identify which validation predicate failed. If WinRT property access throws, the output includes exception type and HRESULT. If the generated values are not yet available, do not infer that the hardware or radio failed.
 
-After reviewing those read-only observations, separate physical modes are available: `start-default` uses validated Windows-generated values; `start-explicit` uses a PlayOnLAN-Probe SSID and a fresh random 32-character hex credential, then reads it back before Start. Both activate a real access point and require separate authorization. No mode automatically retries. `diagnose-credentials` is the only new non-activating mode.
+`diagnose-credentials` exits when the observations finish; it does not enter the interactive session. `start-explicit` remains the C2 baseline: custom SSID and a cryptographically random 32-character hexadecimal passphrase, mutating the existing credential object. These individually selected modes also start a real AP and require separate authorization:
+
+* `start-default`: C1, Windows-generated SSID and password.
+* `start-c3a`: C2 plus `ListenStateDiscoverability.Normal`.
+* `start-c3b`: C2 plus `ListenStateDiscoverability.Intensive`.
+* `start-c4a`: C2 credentials configured through a newly constructed `PasswordCredential` assigned to LegacySettings.
+* `start-c4b`: C2 with a cryptographically generated eight-character alphanumeric password.
+
+Each prints its mode and sanitized pre-Start settings and validates read-back values. Do not run multiple variants in one session. Recommended order: first rerun `diagnose-credentials` to capture the corrected validation of the Windows-generated password; then C1; if C1 still aborts, C3a, then C3b as separate experiments; next C4a; lastly C4b. Stop after any uncertain cleanup. C3a/b and C4a/b are diagnostic experiments, not production defaults. The stronger 32-character generation policy remains the default for PlayOnLAN's own credentials.
+
+Commands (each `start-*` command requires its own explicit hardware-test authorization):
+
+```powershell
+$probe = 'C:\Users\Santiago\source\repos\PlayOnLAN\tools\WiFiDirectProbe\bin\Release\net10.0-windows10.0.19041.0\WiFiDirectProbe.exe'
+& $probe diagnose-credentials
+& $probe start-default
+& $probe start-explicit
+& $probe start-c3a
+& $probe start-c3b
+& $probe start-c4a
+& $probe start-c4b
+```
 
 Do not start until the user separately authorizes the real AP experiment and confirms that previous cleanup is complete. Confirm the ASUS adapter is unplugged and Windows Settings > Network & internet > Mobile hotspot is off. Keep Wi-Fi enabled. Keep the regular connection as agreed for the experiment. Make this guide available offline; a real AP may interrupt connectivity. No administrator shell or internet download is required.
 
