@@ -8,36 +8,49 @@ internal sealed class ConnectionSlot
     private bool pending;
     private IDisposable? active;
     private bool cleanupFailed;
+    public event Action? CleanupFailed;
     private bool cleanupInProgress;
+    private readonly TaskCompletionSource drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public bool TryBegin(Func<Task<IDisposable?>> open, out Task completion)
+    private void SignalIfDrained()
+    {
+        if (stopping && !pending && !cleanupInProgress) drained.TrySetResult();
+    }
+
+    public bool TryBegin(Func<Task<IDisposable?>> open, out Task completion, Action<IDisposable>? accepted = null)
     {
         lock (sync)
         {
-            if (stopping || pending || active is not null)
+            if (stopping || pending || active is not null || cleanupInProgress || cleanupFailed)
             {
                 completion = Task.CompletedTask;
                 return false;
             }
             pending = true;
         }
-        completion = Task.Run(() => ObserveAsync(open));
+        completion = Task.Run(() => ObserveAsync(open, accepted));
         return true;
     }
 
-    private async Task ObserveAsync(Func<Task<IDisposable?>> open)
+    private async Task ObserveAsync(Func<Task<IDisposable?>> open, Action<IDisposable>? accepted)
     {
         IDisposable? resource = null;
         try
         {
             resource = await open().ConfigureAwait(false);
+            IDisposable? admitted = null;
             lock (sync)
             {
                 if (!stopping && resource is not null)
                 {
-                    active = resource;
+                    active = admitted = resource;
                     resource = null;
                 }
+            }
+            if (admitted is not null)
+            {
+                try { accepted?.Invoke(admitted); }
+                catch { ReleaseActive(admitted); throw; }
             }
         }
         catch (Exception error)
@@ -48,7 +61,7 @@ internal sealed class ConnectionSlot
         finally
         {
             if (resource is not null) Release(resource);
-            lock (sync) pending = false;
+            lock (sync) { pending = false; SignalIfDrained(); }
         }
     }
 
@@ -62,13 +75,32 @@ internal sealed class ConnectionSlot
             active = null;
             if (resource is not null) cleanupInProgress = true;
         }
-        if (resource is not null)
-            _ = Task.Run(() =>
-            {
-                try { Release(resource); }
-                finally { lock (sync) cleanupInProgress = false; }
-            });
-        lock (sync) return (pending || cleanupInProgress, cleanupFailed);
+        if (resource is not null) ReleaseAsync(resource);
+        lock (sync) { SignalIfDrained(); return (pending || cleanupInProgress, cleanupFailed); }
+    }
+
+    public void ReleaseActive(IDisposable resource)
+    {
+        lock (sync)
+        {
+            if (!ReferenceEquals(active, resource)) return;
+            active = null;
+            cleanupInProgress = true;
+        }
+        ReleaseAsync(resource);
+    }
+
+    private void ReleaseAsync(IDisposable resource) => _ = Task.Run(() =>
+    {
+        try { Release(resource); }
+        finally { lock (sync) { cleanupInProgress = false; SignalIfDrained(); } }
+    });
+
+    public async Task<bool> WaitForCleanupAsync(TimeSpan timeout)
+    {
+        Stop();
+        if (await Task.WhenAny(drained.Task, Task.Delay(timeout)).ConfigureAwait(false) != drained.Task) return false;
+        lock (sync) return !cleanupFailed;
     }
 
     private void Release(IDisposable resource)
@@ -77,6 +109,7 @@ internal sealed class ConnectionSlot
         catch (Exception error)
         {
             lock (sync) cleanupFailed = true;
+            try { CleanupFailed?.Invoke(); } catch { /* Cleanup uncertainty is already recorded. */ }
             SafeLog.Error($"Connection cleanup failed: {error.GetType().Name} (0x{error.HResult:X8}).");
         }
     }

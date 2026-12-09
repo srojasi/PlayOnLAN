@@ -2,6 +2,236 @@ using PlayOnLAN.Poc;
 
 int passed = 0;
 int failed = 0;
+await Run("simulated coordinator starts and stops", async () =>
+{
+    var coordinator = new PlayOnLAN.Core.SessionEngine(new PlayOnLAN.Core.SimulatedSessionPlatform());
+    coordinator.Start();
+    await WaitUntil(() => coordinator.State == PlayOnLAN.Core.SessionState.WaitingForClient);
+    Check(await coordinator.StopAsync() == PlayOnLAN.Core.SessionShutdown.Confirmed);
+    Check(coordinator.State == PlayOnLAN.Core.SessionState.Normal);
+});
+await Run("shared engine reports client endpoints and disposes on stop", async () =>
+{
+    var platform = new TestPlatform();
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    engine.Start();
+    await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    Check(engine.State == PlayOnLAN.Core.SessionState.WaitingForClient);
+    Check(engine.Password?.Length == 32 && engine.Ssid == "PlayOnLAN");
+    var resource = new Resource();
+    platform.Connect(() => Task.FromResult<PlayOnLAN.Core.SessionClient?>(new(resource, new[] { "192.0.2.1" })));
+    await WaitUntil(() => engine.State == PlayOnLAN.Core.SessionState.ClientConnected);
+    Check(engine.LocalEndpoints.SequenceEqual(new[] { "192.0.2.1" }));
+    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.Confirmed);
+    Check(resource.Disposals == 1 && engine.Password is null && engine.LocalEndpoints.Count == 0);
+});
+await Run("shared engine automatically cleans up after publisher abort", async () =>
+{
+    var platform = new TestPlatform();
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromMilliseconds(100));
+    engine.Start();
+    await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    platform.Abort();
+    await WaitUntil(() => engine.State == PlayOnLAN.Core.SessionState.RecoveryRequired);
+    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.RecoveryRequired);
+    Check(engine.PublisherError == "Success" && platform.Stops == 1);
+});
+await Run("shared engine stop disposes late client", async () =>
+{
+    var platform = new TestPlatform();
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    engine.Start();
+    await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    var pending = new TaskCompletionSource<PlayOnLAN.Core.SessionClient?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    platform.Connect(() => pending.Task);
+    Task<PlayOnLAN.Core.SessionShutdown> stopped = engine.StopAsync();
+    var resource = new Resource();
+    pending.SetResult(new(resource, new[] { "192.0.2.1" }));
+    Check(await stopped == PlayOnLAN.Core.SessionShutdown.Confirmed);
+    Check(resource.Disposals == 1 && engine.LocalEndpoints.Count == 0);
+});
+await Run("shared engine shares concurrent stops", async () =>
+{
+    var platform = new TestPlatform();
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    engine.Start();
+    await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    var stops = await Task.WhenAll(Enumerable.Range(0, 20).Select(_ => Task.Run(() => engine.StopAsync())));
+    Check(stops.All(outcome => outcome == PlayOnLAN.Core.SessionShutdown.Confirmed));
+    Check(platform.Stops == 1);
+});
+await Run("shared engine startup failure triggers recovery", async () =>
+{
+    var platform = new TestPlatform { FailStart = true };
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromMilliseconds(100));
+    engine.Start();
+    await WaitUntil(() => engine.State == PlayOnLAN.Core.SessionState.RecoveryRequired);
+    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.RecoveryRequired);
+    Check(engine.Password is null && platform.Stops == 1);
+});
+await Run("shared session applies short and strong password policies", async () =>
+{
+    foreach (bool shortPassword in new[] { true, false })
+    {
+        var platform = new TestPlatform();
+        var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+        engine.Start(shortPassword);
+        await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        string? password = engine.Password;
+        Check(password is not null && password.Length == (shortPassword ? 8 : 32));
+        Check(platform.PasswordMatches(password!));
+        Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.Confirmed);
+        Check(engine.Password is null);
+    }
+});
+await Run("network settings validate byte and character boundaries", () =>
+{
+    Check(PlayOnLAN.Core.NetworkSettings.Validate("A", "12345678") is null);
+    Check(PlayOnLAN.Core.NetworkSettings.Validate(new string('a', 32), new string('~', 63)) is null);
+    Check(PlayOnLAN.Core.NetworkSettings.Validate(new string('\u00e9', 16), "12345678") is null);
+    Check(PlayOnLAN.Core.NetworkSettings.Validate("", "12345678") is not null);
+    Check(PlayOnLAN.Core.NetworkSettings.Validate(new string('a', 33), "12345678") is not null);
+    Check(PlayOnLAN.Core.NetworkSettings.Validate(new string('\u00e9', 17), "12345678") is not null);
+    Check(PlayOnLAN.Core.NetworkSettings.Validate("\ud800", "12345678") is not null);
+    Check(PlayOnLAN.Core.NetworkSettings.Validate("SSID", "1234567") is not null);
+    Check(PlayOnLAN.Core.NetworkSettings.Validate("SSID", new string('x', 64)) is not null);
+    Check(PlayOnLAN.Core.NetworkSettings.Validate("SSID", "1234567\n") is not null);
+    Check(PlayOnLAN.Core.NetworkSettings.Validate("SSID", "1234567\u00e9") is not null);
+    Check(PlayOnLAN.Core.NetworkSettings.Validate("SSID", "pass word") is null);
+    return Task.CompletedTask;
+});
+await Run("configured credentials reach platform unchanged across sessions", async () =>
+{
+    const string ssid = "LAN test";
+    const string password = "test password!";
+    for (int i = 0; i < 2; i++)
+    {
+        var platform = new TestPlatform();
+        var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+        engine.Start(ssid, password);
+        await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Check(engine.Ssid == ssid && engine.Password == password);
+        Check(platform.NetworkName == ssid && platform.PasswordMatches(password));
+        Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.Confirmed);
+        Check(engine.Password is null);
+    }
+});
+await Run("invalid configured credentials never start platform", () =>
+{
+    var platform = new TestPlatform();
+    var engine = new PlayOnLAN.Core.SessionEngine(platform);
+    try { engine.Start("SSID", "short"); throw new InvalidOperationException("Accepted invalid password"); }
+    catch (ArgumentException) { }
+    Check(!platform.Started.Task.IsCompleted);
+    return Task.CompletedTask;
+});
+await Run("client disconnect clears status and allows reconnection", async () =>
+{
+    var platform = new TestPlatform();
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    engine.Start();
+    await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    var first = new TestConnection();
+    platform.Connect(() => Task.FromResult<PlayOnLAN.Core.SessionClient?>(new(first, new[] { "192.0.2.1" })));
+    await WaitUntil(() => engine.State == PlayOnLAN.Core.SessionState.ClientConnected);
+    first.Disconnect();
+    await WaitUntil(() => engine.State == PlayOnLAN.Core.SessionState.WaitingForClient && first.Disposals == 1);
+    Check(engine.LocalEndpoints.Count == 0);
+    var second = new TestConnection();
+    await WaitUntil(() => platform.Connect(() => Task.FromResult<PlayOnLAN.Core.SessionClient?>(new(second, new[] { "192.0.2.2" }))));
+    await WaitUntil(() => engine.State == PlayOnLAN.Core.SessionState.ClientConnected);
+    Check(engine.LocalEndpoints.SequenceEqual(new[] { "192.0.2.2" }));
+    first.Disconnect();
+    Check(engine.State == PlayOnLAN.Core.SessionState.ClientConnected);
+    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.Confirmed);
+    Check(second.Disposals == 1);
+});
+await Run("client disconnected before admission does not appear connected", async () =>
+{
+    var platform = new TestPlatform();
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    engine.Start();
+    await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    var client = new TestConnection();
+    client.Disconnect();
+    platform.Connect(() => Task.FromResult<PlayOnLAN.Core.SessionClient?>(new(client, new[] { "192.0.2.1" })));
+    await WaitUntil(() => client.Disposals == 1);
+    Check(engine.State == PlayOnLAN.Core.SessionState.WaitingForClient && engine.LocalEndpoints.Count == 0);
+    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.Confirmed);
+});
+await Run("disconnect racing shutdown disposes client once", async () =>
+{
+    for (int i = 0; i < 30; i++)
+    {
+        var platform = new TestPlatform();
+        var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+        engine.Start();
+        await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        var client = new TestConnection();
+        platform.Connect(() => Task.FromResult<PlayOnLAN.Core.SessionClient?>(new(client, new[] { "192.0.2.1" })));
+        await WaitUntil(() => engine.State == PlayOnLAN.Core.SessionState.ClientConnected);
+        Task disconnect = Task.Run(client.Disconnect);
+        Task<PlayOnLAN.Core.SessionShutdown> stop = Task.Run(() => engine.StopAsync());
+        await disconnect;
+        Check(await stop == PlayOnLAN.Core.SessionShutdown.Confirmed);
+        Check(client.Disposals == 1 && engine.LocalEndpoints.Count == 0);
+    }
+});
+await Run("client cleanup failure triggers session recovery", async () =>
+{
+    var platform = new TestPlatform();
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromMilliseconds(100));
+    engine.Start();
+    await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    var client = new TestConnection { FailDispose = true };
+    platform.Connect(() => Task.FromResult<PlayOnLAN.Core.SessionClient?>(new(client, new[] { "192.0.2.1" })));
+    await WaitUntil(() => engine.State == PlayOnLAN.Core.SessionState.ClientConnected);
+    client.Disconnect();
+    await WaitUntil(() => engine.State == PlayOnLAN.Core.SessionState.RecoveryRequired);
+    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.RecoveryRequired);
+});
+await Run("desktop presentation shows only observed session data", () =>
+{
+    var idle = PlayOnLAN.Desktop.SessionPresentation.From(PlayOnLAN.Core.SessionState.Normal, PlayOnLAN.Core.PublisherStatus.Created, "", Array.Empty<string>());
+    Check(idle.Network == "Not running" && idle.HostIp == "Unknown" && idle.Clients == "Unknown");
+    var waiting = PlayOnLAN.Desktop.SessionPresentation.From(PlayOnLAN.Core.SessionState.WaitingForClient, PlayOnLAN.Core.PublisherStatus.Started, "Success", Array.Empty<string>());
+    Check(waiting.State == "Waiting for a client" && waiting.Network == "Active" && waiting.Clients == "None detected" && waiting.HostIp == "Unknown");
+    var connected = PlayOnLAN.Desktop.SessionPresentation.From(PlayOnLAN.Core.SessionState.ClientConnected, PlayOnLAN.Core.PublisherStatus.Started, "Success", new[] { "unknown", "192.0.2.1" });
+    Check(connected.State == "Client connected" && connected.HostIp == "192.0.2.1" && connected.Clients == "1 connected");
+    var recovery = PlayOnLAN.Desktop.SessionPresentation.From(PlayOnLAN.Core.SessionState.RecoveryRequired, PlayOnLAN.Core.PublisherStatus.Aborted, "RadioNotAvailable", new[] { "192.0.2.1" });
+    Check(recovery.Network == "Unknown" && recovery.Clients == "Unknown" && recovery.HostIp == "Unknown" && !recovery.Description.Contains("RadioNotAvailable", StringComparison.Ordinal));
+    return Task.CompletedTask;
+});
+await Run("credential policies produce permitted lengths", () =>
+{
+    string development = PlayOnLAN.Core.Credentials.Generate(true);
+    string standard = PlayOnLAN.Core.Credentials.Generate(false);
+    Check(development.Length == 8 && development.All(char.IsAsciiLetterOrDigit));
+    Check(standard.Length == 32 && standard.All(char.IsAsciiHexDigit));
+    return Task.CompletedTask;
+});
+await Run("active cleanup completion is awaited", async () =>
+{
+    var slot = new ConnectionSlot();
+    var resource = new BlockingResource();
+    Check(slot.TryBegin(() => Task.FromResult<IDisposable?>(resource), out Task opened));
+    await opened;
+    Task<bool> cleanup = slot.WaitForCleanupAsync(TimeSpan.FromSeconds(2));
+    await resource.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    Check(!cleanup.IsCompleted);
+    resource.Unblock.Set();
+    Check(await cleanup);
+});
+await Run("pending cleanup timeout remains uncertain", async () =>
+{
+    var slot = new ConnectionSlot();
+    var pending = new TaskCompletionSource<IDisposable?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    Check(slot.TryBegin(() => pending.Task, out Task opened));
+    Check(!await slot.WaitForCleanupAsync(TimeSpan.FromMilliseconds(20)));
+    pending.SetResult(null);
+    await opened;
+    Check(await slot.WaitForCleanupAsync(TimeSpan.FromSeconds(1)));
+});
 await Run("successful connection and cleanup", async () =>
 {
     var slot = new ConnectionSlot();
@@ -298,6 +528,12 @@ static void Check(bool condition) { if (!condition) throw new InvalidOperationEx
 static Task<ShutdownOutcome> StopConfirmed(PublisherCoordinator p) =>
     p.StopAsync(() => { p.Notice(PublisherNotice.Stopped); return Task.CompletedTask; }, TimeSpan.FromSeconds(1), false);
 
+static async Task WaitUntil(Func<bool> condition)
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+    while (!condition()) await Task.Delay(5, timeout.Token);
+}
+
 sealed class Resource : IDisposable
 {
     private int disposals;
@@ -322,4 +558,51 @@ sealed class BlockingResource : IDisposable
 sealed class BrokenWriter : StringWriter
 {
     public override void WriteLine(string? value) => throw new IOException("closed");
+}
+
+
+sealed class TestPlatform : PlayOnLAN.Core.ISessionPlatform
+{
+    public event Action<PlayOnLAN.Core.PublisherStatus, string>? PublisherChanged;
+    public event Action<Func<Task<PlayOnLAN.Core.SessionClient?>>, Action>? ClientRequested;
+    public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public int Stops;
+    public bool FailStart;
+    public string? NetworkName;
+    private string? passwordReceived;
+    public bool PasswordMatches(string password) => passwordReceived == password;
+    public void Start(string ssid, string password)
+    {
+        if (FailStart) throw new InvalidOperationException("private startup error");
+        NetworkName = ssid;
+        passwordReceived = password;
+        PublisherChanged?.Invoke(PlayOnLAN.Core.PublisherStatus.Started, "Success");
+        Started.TrySetResult();
+    }
+    public void Stop() { Interlocked.Increment(ref Stops); PublisherChanged?.Invoke(PlayOnLAN.Core.PublisherStatus.Stopped, "Success"); }
+    public void DetachClientHandler() { }
+    public void DetachPublisherHandler() { }
+    public bool Connect(Func<Task<PlayOnLAN.Core.SessionClient?>> open)
+    {
+        bool rejected = false;
+        ClientRequested?.Invoke(open, () => rejected = true);
+        return !rejected;
+    }
+    public void Abort() => PublisherChanged?.Invoke(PlayOnLAN.Core.PublisherStatus.Aborted, "Success");
+}
+
+sealed class TestConnection : PlayOnLAN.Core.IClientConnection
+{
+    private int connected = 1;
+    private int disposals;
+    public bool FailDispose;
+    public bool IsConnected => Volatile.Read(ref connected) == 1;
+    public int Disposals => Volatile.Read(ref disposals);
+    public event Action? Disconnected;
+    public void Disconnect() { Interlocked.Exchange(ref connected, 0); Disconnected?.Invoke(); }
+    public void Dispose()
+    {
+        Interlocked.Increment(ref disposals);
+        if (FailDispose) throw new InvalidOperationException("private cleanup error");
+    }
 }

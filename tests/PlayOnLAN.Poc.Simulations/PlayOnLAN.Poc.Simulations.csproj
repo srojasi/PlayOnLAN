@@ -7,6 +7,8 @@
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../src/PlayOnLAN.Core/PlayOnLAN.Core.csproj" />
+    <Compile Include="../../src/PlayOnLAN.Desktop/SessionPresentation.cs" Link="SessionPresentation.cs" />
     <Compile Include="../../src/PlayOnLAN.Poc/ConnectionSlot.cs" Link="ConnectionSlot.cs" />
     <Compile Include="../../src/PlayOnLAN.Poc/PublisherCoordinator.cs" Link="PublisherCoordinator.cs" />
   </ItemGroup>
