@@ -14,6 +14,12 @@
 - [ ] Request explicit approval for a scoped AP start/stop test, explaining possible disruption and recovery.
 - [ ] Record real publisher status, tablet authentication and clean shutdown.
 
-Gate 1 requires visible AP, authentication, stop and recovery. Next independently verify offline single-adapter TCP/UDP (Gate 2), actual band/channel (Gate 3), and sustained Apollo/Artemis streaming (Gate 4). Only after Gate 4 proceed to profile automation, performance baseline and WPF. Security/reliability hardening, secondary ecosystem testing and release follow. Mocked results do not establish hardware compatibility.
+## Owner-reported desktop MVP validation
+
+The owner reports all 11 physical acceptance tests passed on reference hardware: configurable credentials, offline AP startup, tablet authentication, accurate status cards, Apollo/Artemis streaming, tablet disconnect and reconnect, streaming restoration, active-client shutdown, SSID disappearance and return to Normal Mode, a second session, and reconnecting without entering credentials again. Android reported a 5 GHz connection. The latest reported streaming snapshot was 2 ms average network latency, 1 ms latency variance, and 0% network-dropped frames.
+
+These reports establish the listed observed outcomes on the reference setup. They do not identify the channel, establish separate TCP/UDP results, or measure sustained performance. No new physical testing was performed during documentation consolidation.
+
+The original gates called for visible AP, authentication, stop and recovery (Gate 1), independent offline single-adapter TCP/UDP verification (Gate 2), actual band and channel (Gate 3), and sustained Apollo/Artemis streaming (Gate 4). The owner-reported desktop tests above provide evidence for the listed observations; separate TCP/UDP tests, channel details and sustained measurements remain unreported. Profile automation, performance baselines, security and reliability hardening, secondary ecosystem testing and release work remain separate. Mocked results do not establish hardware compatibility.
 
 The approved [design package](design/DESIGN_SYSTEM.md) includes both mode screenshots and an HTML reference. Preserve its topology, hierarchy and visual identity in native WPF after Gate 4; compare separately captured application screenshots at multiple DPI scales and assess keyboard accessibility and measured CPU, memory and GPU use. Do not treat its simulated values as real status.

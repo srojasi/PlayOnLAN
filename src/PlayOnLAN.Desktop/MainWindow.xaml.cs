@@ -1,0 +1,152 @@
+using System.ComponentModel;
+using System.Windows;
+using System.Windows.Controls;
+using PlayOnLAN.Core;
+using PlayOnLAN.Windows;
+namespace PlayOnLAN.Desktop;
+public partial class MainWindow : Window
+{
+    private SessionEngine? session;
+    private bool closing;
+    private bool allowClose;
+    private bool simulated = true;
+    private bool passwordRevealed;
+    private bool updatingPassword;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        MaskedPassword.Password = Credentials.Generate(true);
+    }
+    private async void OnSimulate(object sender, RoutedEventArgs e)
+    {
+        ActionButton.IsEnabled = false;
+        try
+        {
+            if (session is null)
+            {
+                string networkName = NetworkName.Text;
+                string password = MaskedPassword.Password;
+                string? validation = NetworkSettings.Validate(networkName, password);
+                if (validation is not null)
+                {
+                    ValidationMessage.Text = validation;
+                    ActionButton.IsEnabled = true;
+                    return;
+                }
+                ValidationMessage.Text = "";
+                SetEditingEnabled(false);
+                simulated = RealMode.IsChecked != true;
+                ISessionPlatform platform = simulated ? new SimulatedSessionPlatform() : new WindowsSessionPlatform();
+                session = new SessionEngine(platform);
+                session.Changed += OnChanged;
+                RealMode.IsEnabled = false;
+                ModeLabel.Text = simulated ? "SIMULATION - NO NETWORK CHANGES" : "REAL WI-FI DIRECT SESSION";
+                session.Start(networkName, password);
+                Display();
+            }
+            else await StopSessionAsync();
+        }
+        catch (Exception error)
+        {
+            StateDescription.Text = $"Session error: {error.GetType().Name}. Recovery may be required.";
+            ActionButton.IsEnabled = false;
+            return;
+        }
+        ActionButton.IsEnabled = !closing && session?.State != SessionState.RecoveryRequired;
+    }
+    private void SetEditingEnabled(bool enabled)
+    {
+        NetworkName.IsReadOnly = !enabled;
+        MaskedPassword.IsEnabled = enabled;
+        VisiblePassword.IsReadOnly = !enabled;
+    }
+    private void OnPasswordChanged(object sender, RoutedEventArgs e)
+    {
+        if (updatingPassword || !passwordRevealed) return;
+        updatingPassword = true;
+        try { VisiblePassword.Text = MaskedPassword.Password; }
+        finally { updatingPassword = false; }
+    }
+    private void OnVisiblePasswordChanged(object sender, TextChangedEventArgs e)
+    {
+        if (updatingPassword || !passwordRevealed) return;
+        updatingPassword = true;
+        try { MaskedPassword.Password = VisiblePassword.Text; }
+        finally { updatingPassword = false; }
+    }
+    private void OnReveal(object sender, RoutedEventArgs e)
+    {
+        updatingPassword = true;
+        try
+        {
+            passwordRevealed = !passwordRevealed;
+            if (passwordRevealed)
+            {
+                VisiblePassword.Text = MaskedPassword.Password;
+                MaskedPassword.Visibility = Visibility.Collapsed;
+                VisiblePassword.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                VisiblePassword.Visibility = Visibility.Collapsed;
+                VisiblePassword.Clear();
+                MaskedPassword.Visibility = Visibility.Visible;
+            }
+        }
+        finally { updatingPassword = false; }
+        string label = passwordRevealed ? "Hide password" : "Reveal password";
+        RevealButton.ToolTip = label;
+        System.Windows.Automation.AutomationProperties.SetName(RevealButton, label);
+    }
+    private void OnChanged() => Dispatcher.BeginInvoke(Display);
+    private void Display()
+    {
+        if (session is null) return;
+        var state = session.State;
+        var presentation = SessionPresentation.From(state, session.PublisherStatus, session.PublisherError, session.LocalEndpoints);
+        StateLabel.Text = $"{presentation.State}{(simulated ? " (simulated)" : "")}";
+        StateDescription.Text = presentation.Description;
+        LinkLabel.Text = presentation.Link;
+        NetworkStatus.Text = presentation.Network;
+        HostIp.Text = presentation.HostIp;
+        ClientCount.Text = presentation.Clients;
+        ActionButton.Content = state == SessionState.Normal ? "Start session" : state == SessionState.RecoveryRequired ? "Recovery required" : "Stop session";
+        if (state == SessionState.RecoveryRequired) ActionButton.IsEnabled = false;
+    }
+    private async Task StopSessionAsync()
+    {
+        if (session is null) return;
+        var current = session;
+        var outcome = await current.StopAsync();
+        if (outcome != SessionShutdown.Confirmed) { Display(); return; }
+        current.Changed -= OnChanged;
+        session = null;
+        RealMode.IsEnabled = true;
+        SetEditingEnabled(true);
+        StateLabel.Text = "Normal mode";
+        StateDescription.Text = "Session stopped.";
+        LinkLabel.Text = "Disconnected";
+        NetworkStatus.Text = "Not running";
+        HostIp.Text = "Unknown";
+        ClientCount.Text = "Unknown";
+        ActionButton.Content = "Start session";
+    }
+    protected override async void OnClosing(CancelEventArgs e)
+    {
+        if (session is not null && !allowClose)
+        {
+            e.Cancel = true;
+            if (closing) return;
+            closing = true;
+            ActionButton.IsEnabled = false;
+            await StopSessionAsync();
+            if (session?.State == SessionState.RecoveryRequired)
+                MessageBox.Show(this, $"{session.FailureReason} Check Wi-Fi in Windows Settings.", "Recovery required");
+            allowClose = true;
+            Close();
+            return;
+        }
+        base.OnClosing(e);
+    }
+}

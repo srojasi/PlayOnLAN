@@ -6,4 +6,5 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
   </PropertyGroup>
+  <ItemGroup><ProjectReference Include="../PlayOnLAN.Windows/PlayOnLAN.Windows.csproj" /></ItemGroup>
 </Project>
