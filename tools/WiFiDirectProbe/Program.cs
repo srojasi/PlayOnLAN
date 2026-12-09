@@ -169,7 +169,7 @@ internal sealed class ReferenceProbe : IDisposable
     {
         int bytes = ssid is null ? -1 : Encoding.UTF8.GetByteCount(ssid);
         bool ssidValid = !string.IsNullOrWhiteSpace(ssid) && bytes <= 32;
-        bool passValid = value?.Length is >= 8 and <= 63 && value.All(c => c >= 32 && c <= 126);
+        bool passValid = value is { Length: >= 8 and <= 63 } && value.All(c => c >= 32 && c <= 126);
         Log($"{stage}: ssidNull={ssid is null}; ssidEmpty={ssid is { Length: 0 }}; ssidUtf8Bytes={bytes}; directPrefix={ssid?.StartsWith("DIRECT-", StringComparison.Ordinal) == true}; credentialNull={value is null}; credentialEmpty={value is { Length: 0 }}; passwordLength={value?.Length ?? -1}; passwordPredicateValid={passValid}; ssidPredicateValid={ssidValid}.");
     }
 
