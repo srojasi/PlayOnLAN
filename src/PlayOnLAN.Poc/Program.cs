@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Net.NetworkInformation;
 using System.Text;
+using System.Diagnostics;
 using Windows.Devices.WiFiDirect;
 using PlayOnLAN.Poc;
 
@@ -49,6 +50,7 @@ internal sealed class LegacySession : IDisposable
     private readonly WiFiDirectConnectionListener listener = new();
     private readonly ConnectionSlot clients = new();
     private readonly PublisherCoordinator lifecycle;
+    private readonly Stopwatch clock = Stopwatch.StartNew();
 
     public LegacySession() => lifecycle = new PublisherCoordinator(() => { clients.Stop(); });
 
@@ -60,24 +62,34 @@ internal sealed class LegacySession : IDisposable
         publisher.Advertisement.LegacySettings.IsEnabled = true;
         publisher.Advertisement.LegacySettings.Ssid = "PlayOnLAN";
         publisher.Advertisement.LegacySettings.Passphrase.Password = password;
+        Trace($"Initialized on apartment {Thread.CurrentThread.GetApartmentState()}; autonomous GO and legacy enabled; SSID and generated passphrase configured (values redacted).");
         publisher.StatusChanged += OnStatusChanged;
         listener.ConnectionRequested += OnConnectionRequested;
+        Trace("Publisher and connection listener handlers registered before Start.");
         Console.CancelKeyPress += OnCancel;
         try
         {
             Console.WriteLine("Starting publisher; success is not proof of a usable AP.");
-            if (!lifecycle.TryStart(() => { publisher.Start(); return Task.CompletedTask; }))
+            if (!lifecycle.TryStart(() =>
+            {
+                Trace($"Start invoked on apartment {Thread.CurrentThread.GetApartmentState()}.");
+                TracePublisherStatus("before Start");
+                try { publisher.Start(); Trace("Start returned without synchronous exception."); }
+                catch (Exception error) { TraceError("Start threw", error); throw; }
+                finally { TracePublisherStatus("after Start"); }
+                return Task.CompletedTask;
+            }))
                 return;
             Console.WriteLine("SSID: PlayOnLAN. Type reveal to display password, or stop to exit.");
             using var sessionTimeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-            using var timeoutRegistration = sessionTimeout.Token.Register(RequestStop);
+            using var timeoutRegistration = sessionTimeout.Token.Register(() => { Trace("Five-minute session timeout requested stop."); RequestStop(); });
             while (!lifecycle.StopRequested.IsCompleted)
             {
                 // Isolate blocking console input so cancellation can request shutdown.
                 Task<string?> input = Task.Run(Console.ReadLine);
                 if (await Task.WhenAny(input, lifecycle.StopRequested) == lifecycle.StopRequested) break;
                 string? command = await input;
-                if (command is null || command.Equals("stop", StringComparison.OrdinalIgnoreCase)) { RequestStop(); break; }
+                if (command is null || command.Equals("stop", StringComparison.OrdinalIgnoreCase)) { Trace("Console input requested stop."); RequestStop(); break; }
                 if (command.Equals("reveal", StringComparison.OrdinalIgnoreCase))
                     Console.WriteLine($"Password: {password}");
             }
@@ -87,6 +99,7 @@ internal sealed class LegacySession : IDisposable
             RequestStop();
             bool eventCleanupFailed = !await PublisherCoordinator.DetachAsync(
                 () => listener.ConnectionRequested -= OnConnectionRequested, TimeSpan.FromSeconds(10));
+            Trace(eventCleanupFailed ? "Listener unsubscription failed or timed out." : "Listener handler unsubscribed.");
             if (eventCleanupFailed) SafeLog.Error("Listener event cleanup failed or timed out.");
             var cleanup = clients.Stop();
             if (cleanup.Pending || cleanup.CleanupFailed)
@@ -96,7 +109,15 @@ internal sealed class LegacySession : IDisposable
             {
                 SafeLog.Info("Stop requested; waiting for publisher confirmation.");
                 outcome = await lifecycle.StopAsync(
-                    () => { publisher.Stop(); return Task.CompletedTask; }, TimeSpan.FromSeconds(10),
+                    () =>
+                    {
+                        Trace("Stop invoked.");
+                        TracePublisherStatus("before Stop");
+                        try { publisher.Stop(); Trace("Stop returned without synchronous exception."); }
+                        catch (Exception error) { TraceError("Stop threw", error); throw; }
+                        finally { TracePublisherStatus("after Stop"); }
+                        return Task.CompletedTask;
+                    }, TimeSpan.FromSeconds(10),
                     eventCleanupFailed || cleanup.Pending || cleanup.CleanupFailed);
             }
             catch (Exception error)
@@ -123,6 +144,7 @@ internal sealed class LegacySession : IDisposable
     private void OnCancel(object? sender, ConsoleCancelEventArgs e)
     {
         e.Cancel = true;
+        Trace("Ctrl+C requested stop.");
         RequestStop();
     }
 
@@ -133,10 +155,14 @@ internal sealed class LegacySession : IDisposable
     {
         try
         {
-            Console.WriteLine($"Publisher: {args.Status}; error: {args.Error}");
-            if (args.Status == WiFiDirectAdvertisementPublisherStatus.Started) lifecycle.Notice(PublisherNotice.Started);
-            if (args.Status == WiFiDirectAdvertisementPublisherStatus.Stopped) { clients.Stop(); lifecycle.Notice(PublisherNotice.Stopped); }
-            if (args.Status == WiFiDirectAdvertisementPublisherStatus.Aborted) { clients.Stop(); lifecycle.Notice(PublisherNotice.Aborted); }
+            var eventStatus = args.Status;
+            var eventError = args.Error;
+            Console.WriteLine($"Publisher: {eventStatus}; error: {eventError}");
+            Trace($"StatusChanged event: status={eventStatus} ({(int)eventStatus}); error={eventError} ({(int)eventError}).");
+            if (eventStatus == WiFiDirectAdvertisementPublisherStatus.Started) lifecycle.Notice(PublisherNotice.Started);
+            if (eventStatus == WiFiDirectAdvertisementPublisherStatus.Stopped) { clients.Stop(); lifecycle.Notice(PublisherNotice.Stopped); }
+            if (eventStatus == WiFiDirectAdvertisementPublisherStatus.Aborted) { clients.Stop(); lifecycle.Notice(PublisherNotice.Aborted); }
+            TracePublisherStatus("after StatusChanged dispatch");
         }
         catch (Exception error)
         {
@@ -144,6 +170,17 @@ internal sealed class LegacySession : IDisposable
             clients.Stop();
             lifecycle.Fail();
         }
+    }
+
+    private void Trace(string message) => SafeLog.Info($"[+{clock.Elapsed.TotalMilliseconds:F0} ms] {message}");
+
+    private void TraceError(string operation, Exception error) =>
+        Trace($"{operation}: {error.GetType().Name}; HRESULT=0x{error.HResult:X8}.");
+
+    private void TracePublisherStatus(string location)
+    {
+        try { var status = publisher.Status; Trace($"Publisher.Status {location}: {status} ({(int)status})."); }
+        catch (Exception error) { TraceError($"Publisher.Status {location} failed", error); }
     }
 
     private void OnConnectionRequested(WiFiDirectConnectionListener sender,

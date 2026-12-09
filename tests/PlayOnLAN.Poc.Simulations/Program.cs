@@ -169,6 +169,29 @@ await Run("unexpected publisher abort requires recovery", async () =>
     Check(p.Phase == PublisherPhase.Stopping);
     Check(await StopConfirmed(p) == ShutdownOutcome.RecoveryRequired);
 });
+await Run("aborted with success error and stop exception preserve recovery", async () =>
+{
+    // The coordinator consumes the Aborted notice; Success is an event error-field
+    // value, not a successful start and not a managed shutdown confirmation.
+    var p = new PublisherCoordinator();
+    Check(p.TryStart(() => Task.CompletedTask));
+    p.Notice(PublisherNotice.Aborted);
+    Check(p.StopRequested.IsCompleted && p.Phase == PublisherPhase.Stopping);
+    var outcome = await p.StopAsync(() => Task.FromException(new InvalidOperationException("private-value")), TimeSpan.FromSeconds(1), false);
+    Check(outcome == ShutdownOutcome.RecoveryRequired);
+    Check(p.FailureReason.Contains("InvalidOperationException", StringComparison.Ordinal));
+    Check(p.FailureReason.Contains("0x80131509", StringComparison.Ordinal));
+    Check(!p.FailureReason.Contains("private-value", StringComparison.Ordinal));
+});
+await Run("aborted followed by no-op stop stays unconfirmed", async () =>
+{
+    var p = new PublisherCoordinator();
+    Check(p.TryStart(() => Task.CompletedTask));
+    p.Notice(PublisherNotice.Aborted);
+    var outcome = await p.StopAsync(() => Task.CompletedTask, TimeSpan.FromMilliseconds(30), false).WaitAsync(TimeSpan.FromSeconds(2));
+    Check(outcome == ShutdownOutcome.RecoveryRequired);
+    Check(p.FailureReason.Contains("confirmation timed out", StringComparison.Ordinal));
+});
 await Run("stop during stalled startup is bounded and late stop attempted", async () =>
 {
     var p = new PublisherCoordinator();
