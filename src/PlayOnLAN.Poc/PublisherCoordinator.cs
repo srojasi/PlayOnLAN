@@ -138,7 +138,11 @@ internal sealed class PublisherCoordinator
             return Finish(uncertain ? ShutdownOutcome.RecoveryRequired : ShutdownOutcome.Confirmed,
                 uncertain ? "Client cleanup or publisher startup remains uncertain." : null);
         }
-        catch { return Finish(ShutdownOutcome.RecoveryRequired, "Publisher stop failed."); }
+        catch (Exception error)
+        {
+            SafeLog.Error($"Publisher shutdown exception: {error.GetType().Name} (0x{error.HResult:X8}).");
+            return Finish(ShutdownOutcome.RecoveryRequired, $"Publisher stop failed: {error.GetType().Name} (0x{error.HResult:X8}).");
+        }
     }
 
     private ShutdownOutcome Finish(ShutdownOutcome outcome, string? reason = null)
