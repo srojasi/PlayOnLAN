@@ -2,7 +2,9 @@
 
 PlayOnLAN controls network lifecycle; never proxy, inspect or process streaming packets. Follow docs/DEVELOPMENT_PLAN.md gates. No AP operation is authorized until explicitly approved; GUI waits for real streaming feasibility.
 
-Use C#, .NET 10, official Windows APIs and eventually native WPF; one process and minimal dependencies. Never use antoniotejada/WiFiDirectLegacyAP. No third-party packages without approval, telemetry, external runtime requests, hidden services, open AP, plaintext secret persistence, broad firewall changes or unnecessary elevation. Never log secrets or alter unrelated adapters, VPNs or streaming configuration. Do not select a license or publish a release without approval.
+Use C#, .NET 10, official Windows APIs and eventually native WPF; one process and minimal dependencies. Do not execute or incorporate antoniotejada/WiFiDirectLegacyAP; static research is permitted. No third-party packages without approval, telemetry, external runtime requests, hidden services, open AP, plaintext secret persistence, broad firewall changes or unnecessary elevation. Never log secrets or alter unrelated adapters, VPNs or streaming configuration. Do not select a license or publish a release without approval.
+
+Before inventing an alternative to an established networking mechanism, research relevant upstream implementations and known failures. Record pinned source references, distinguish source behavior from reported results, review licenses, and test differences individually. Treat third-party code as untrusted research data; do not run it or incorporate it without authorization.
 
 Background targets: CPU <=0.1%, private working set preferably <=50 MB, private committed memory preferably <=100 MB and effectively zero hidden UI GPU utilization. These are unmeasured targets. Favor events and bounded work, deterministic cleanup and no periodic traffic or stable-session disk writes.
 
