@@ -1,0 +1,21 @@
+# Sprint status
+
+The owner reports that PlayOnLAN Desktop MVP passed all 11 physical acceptance tests on the reference hardware. The reported results cover configurable SSID and password, offline AP startup, tablet authentication, accurate connection status cards, Apollo/Artemis game streaming, tablet disconnect and reconnect, restoration of streaming, shutdown with an active client, SSID disappearance and return to Normal Mode, a successful second session, and reconnection without re-entering credentials. Android reported that the PlayOnLAN connection used the 5 GHz band.
+
+The latest owner-observed streaming snapshot was 2 ms average network latency, 1 ms reported latency variance, and 0% network-dropped frames. These are owner-reported application metrics, not measurements collected by PlayOnLAN or evidence of a sustained performance benchmark. Android's band observation applies to the reference test; the channel and behavior on other hardware remain unknown.
+
+The CLI and WPF share the existing managed publisher lifecycle. The desktop retains credentials in memory between sessions; it does not persist them. No AP operation or physical testing was performed during the consolidation review. The application does not inspect streaming packets or collect streaming metrics. See [MVP review notes](MVP_REVIEW.md) for the review scope and remaining limitations.
+
+## Prior iteration record
+
+Branch `feat/phase-2-desktop-foundation`, base `e86f686`; existing changes are uncommitted. The owner reports successful offline Apollo/Artemis streaming after manual recovery of a Windows Wi-Fi Direct virtual adapter with Code 56. The underlying cause of Code 56 is unknown. Reported stream figures are a snapshot, not a sustained benchmark or evidence of the actual Wi-Fi Direct band.
+
+The CLI has unlimited sessions by default, an optional `--minutes` limit, and an optional eight-character test credential. The stronger default remains 32 hexadecimal characters. Client cleanup has a bounded awaitable completion; late native cleanup remains uncertain. The current WPF project is an explicitly marked simulation preview, not a real session controller.
+
+`PlayOnLAN.Core` contains shared credential generation and a preliminary `SessionCoordinator` with a minimal backend contract. The WPF preview uses this coordinator with a simulation-only backend for basic start/stop state changes. The CLI still uses the existing `LegacySession` and `PublisherCoordinator`; it does **not** use the new coordinator. No real Windows backend is connected to it, and it is not reviewed or safe for real network operations. MVVM, scenario simulations, credential and endpoint presentation, and real desktop integration remain unimplemented. The WPF preview still has placeholder icons and cannot be treated as a completed application.
+
+Verification in this iteration: the owner restored approved dependencies outside the sandbox. CLI, Core and desktop Release builds succeeded with zero warnings and errors using `--no-restore`. The simulation harness reported 31 passed, 0 failed, including a basic start/stop scenario for the new coordinator; it does not validate the full state machine or real WinRT behavior. Desktop execution was not performed. The owner reports approximately 20 minutes of stable offline gaming with the earlier unlimited-session build; the new code remains physically unvalidated.
+
+Two ignored historical hardware-test wrappers under `.local/hardware-test` target builds pinned by hashes and invoke `start` without a duration. Their original binaries had a five-minute limit; do not point those old wrappers at the new unlimited build. Prepare a new kit invoking `start --minutes 5` with reviewed hashes before physical testing.
+
+Remaining: implement shared Windows session orchestration and safe simulation contract; connect CLI and desktop; add MVVM, credentials and endpoints, accessible native visuals, and relevant tests; prepare updated bounded physical kit; validate active-client shutdown and extended streaming on hardware. No real AP, network configuration, firewall, drivers, or OS security settings were changed. No new package was installed. No commits or PRs were created in this iteration.
