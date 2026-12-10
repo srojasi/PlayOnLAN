@@ -2,9 +2,9 @@
 
 | Host | Client | Platform | Evidence |
 | --- | --- | --- | --- |
-| Apollo, version unknown | Artemis on Redmi Pad SE, versions unknown | Windows 11 build 26100.4652; Realtek 8852CE driver 6001.16.126.323 | Dedicated networking and streaming untested |
-| Sunshine, version unknown | Moonlight, version unknown | Unknown | Untested |
+| Apollo, version unknown | Artemis on Redmi Pad SE, versions unknown | Windows 11 x64; Realtek 8852CE; NVIDIA RTX 4060 | Owner reports all 26 v0.4 physical acceptance tests passed, including Dedicated Gaming and streaming. |
+| Sunshine, version unknown | Moonlight, version unknown | Unknown | Supported integration scope; not physically validated on the reference setup. |
 
-Read-only driver output reports Wi-Fi Direct GO and 5 GHz GO support, two concurrent channels and eight P2P mobile AP clients; Soft AP is unsupported. This is not proof of a usable connection or actual band. Authentication, IP configuration, channel, throughput, firewall profile and offline operation remain unknown. The previous Sunshine URL redirects to [SunshineStream/Sunshine](https://github.com/SunshineStream/Sunshine).
+Android reported 5 GHz on the validated reference connection. The actual channel, width and negotiated directional rates remain unknown. Results are hardware- and driver-specific and do not establish compatibility on other devices. See [wireless diagnostics](WIRELESS_DIAGNOSTICS.md).
 
-Phase 1B: the user reports that an offline attempt with commit `5610426` produced publisher `Aborted` with error field `Success`, followed by an unconfirmed cleanup (exit 1). It did not establish a usable AP. Client, band and streaming remain unverified; root cause is unknown. See [investigation](PHASE1B_INVESTIGATION.md).
+Historical Phase 1B: the user reported that an offline attempt with commit `5610426` produced publisher `Aborted` with error field `Success`, followed by an unconfirmed cleanup (exit 1). That attempt did not establish a usable AP; its root cause is unknown. It predates the later successful physical validation above. See [investigation](PHASE1B_INVESTIGATION.md).

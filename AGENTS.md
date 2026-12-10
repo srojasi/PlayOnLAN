@@ -4,7 +4,7 @@ PlayOnLAN controls network lifecycle; never proxy, inspect or process streaming 
 
 Use C#, .NET 10, official Windows APIs and eventually native WPF; one process and minimal dependencies. Never use antoniotejada/WiFiDirectLegacyAP. No third-party packages without approval, telemetry, external runtime requests, hidden services, open AP, plaintext secret persistence, broad firewall changes or unnecessary elevation. Never log secrets or alter unrelated adapters, VPNs or streaming configuration. Do not select a license or publish a release without approval.
 
-Background targets: CPU <=0.1%, private working set preferably <=50 MB, private committed memory preferably <=100 MB and effectively zero hidden UI GPU utilization. These are unmeasured targets. Favor events and bounded work, deterministic cleanup and no periodic traffic or stable-session disk writes.
+Background targets: CPU <=0.1%, private working set preferably <=50 MB, private committed memory preferably <=100 MB and effectively zero hidden UI GPU utilization. The owner reported a gaming resource sample in docs/PERFORMANCE.md; the preferred memory targets remain unmet and further optimization is deferred. Favor events and bounded work, deterministic cleanup and no periodic traffic or stable-session disk writes.
 
 Read-only discovery and source editing are allowed. Local builds/tests may use existing trusted dependencies without installation or external access. Explicit approval is required before starting/stopping an AP, disconnecting Wi-Fi, changing profiles, adapter settings, firewall, registry, security settings, installing packages/tooling, elevation, intensive network tests, modifying streaming software or publishing. Keep evidence and limitations accurate.
 

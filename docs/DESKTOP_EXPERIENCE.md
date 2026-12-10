@@ -1,6 +1,6 @@
 # Desktop experience: development status
 
-This branch builds on PR #8. The owner reports 22 of 26 physical acceptance tests passed, including Apollo detection and QR authentication with ASCII punctuation and a Unicode SSID. Dedicated Gaming and restoration-related physical tests remain outstanding. These development changes are not published releases.
+This branch builds on PR #8. The owner reports all 26 of 26 physical acceptance tests passed, including Apollo detection, QR authentication with ASCII punctuation and a Unicode SSID, and Dedicated Gaming automatic disconnection and selected-profile restoration with location services disabled. Offline startup, manual fallback and preservation of observed user-initiated changes also passed. These development changes are not yet a published release.
 
 The native WPF Home, Settings and Diagnostics views use the supplied PlayOnLAN mark and multi-resolution icon. A normal launch does not start networking. The intentional real Start action confirms the selected policy; `--simulate` uses simulated networking and does not read or write the user's saved configuration. Both policies use the same session engine. Diagnostics and Apollo/Sunshine detection are explicitly refreshed and do not establish host readiness or streaming activity.
 
@@ -18,7 +18,7 @@ QRCoder 1.9.0 is pinned and approved by the owner. Its MIT notice is in [THIRD_P
 
 ## Consolidated owner acceptance (v0.3 and v0.4)
 
-The following privacy-focused physical retest remains for the owner; development performed no real network operations.
+The owner reports the following privacy-focused physical scenarios passed. Development performed no real network operations.
 
 1. With Windows location services disabled and upstream Wi-Fi connected, load saved profiles in Advanced Network Settings. Choose the correct physical adapter and intended reconnection destination, then start Dedicated Gaming. Confirm no location prompt; connect the tablet and stream.
 2. Stop with the client active; verify AP shutdown and reconnection to the chosen profile. Repeat a session, and check that a user-initiated connection is not overridden. If restoration fails, reconnect manually.

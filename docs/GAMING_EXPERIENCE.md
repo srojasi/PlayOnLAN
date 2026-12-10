@@ -20,7 +20,7 @@ Without a selected destination, Dedicated Gaming retains the privacy-safe manual
 
 There is no documented atomic compare-and-disconnect or compare-and-connect operation. A connection initiated by Windows or the user in the small interval between the final observation and a native request can race that request despite the notification checks. The result must be treated as a remaining limitation, not a guarantee of atomic protection. Restoration never changes a profile or reads its password. If the original network is unavailable, the adapter disappears, or the app exits unexpectedly, inspect the access point and reconnect the desired network manually in Windows Settings. A crash or forced termination cannot run automatic cleanup; no background recovery service is installed.
 
-The owner accepted this residual Native Wi-Fi race. Notifications do not provide a request correlation identifier, so attribution of a simultaneous disconnection is best effort as well. The selected destination is a deliberate user instruction, not a claim about the original profile. Actual behavior with location disabled, including driver and access-control differences, requires owner physical validation.
+The owner accepted this residual Native Wi-Fi race. Notifications do not provide a request correlation identifier, so attribution of a simultaneous disconnection is best effort as well. The selected destination is a deliberate user instruction, not a claim about the original profile. The owner reports successful automatic disconnection and selected-profile restoration with location services disabled on the reference hardware; driver and access-control behavior can differ on other systems.
 
 The documented alternatives reviewed do not remove that race:
 
@@ -32,9 +32,9 @@ The documented alternatives reviewed do not remove that race:
 
 Sources: [WLAN connection attributes](https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/ns-wlanapi-wlan_connection_attributes), [Wi-Fi location access changes](https://learn.microsoft.com/en-us/windows/win32/nativewifi/wi-fi-access-location-changes), [MIB_IF_ROW2 hardware interface flag](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/ns-netioapi-mib_if_row2), [WlanConnect](https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/nf-wlanapi-wlanconnect), [WLAN notification data and completion semantics](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/legacy/ms706902%28v%3Dvs.85%29), [WLAN notifications](https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/nf-wlanapi-wlanregisternotification), [Windows file version metadata](https://learn.microsoft.com/en-us/dotnet/api/system.diagnostics.fileversioninfo), [Apollo](https://github.com/ClassicOldSong/Apollo), [Sunshine version resource](https://github.com/LizardByte/Sunshine/blob/master/src/platform/windows/windows.rc), [Moonlight FAQ](https://github.com/moonlight-stream/moonlight-docs/wiki/Frequently-Asked-Questions), and [Redmi Pad SE specifications](https://www.mi.com/global/product/redmi-pad-se/specs/).
 
-## Owner acceptance checklist
+## Owner acceptance
 
-The owner can validate on the reference hardware before integration:
+The owner reports all 26 physical acceptance tests passed on the reference hardware, including the following scenarios:
 
 1. Run a simulated session under each policy; check credential locking, password reveal, stop and a second session.
 2. With location services disabled and upstream Wi-Fi connected, explicitly load saved profiles, select the intended adapter and destination, and start Dedicated Gaming. Confirm no location prompt, successful AP startup and client streaming; stop and verify the chosen destination reconnects.
@@ -43,4 +43,4 @@ The owner can validate on the reference hardware before integration:
 5. With multiple or unavailable WLAN interfaces, verify ambiguous state is reported without selecting an unrelated adapter or starting a Dedicated session.
 6. Refresh host information and compare with the actual host process. Treat readiness and streaming status as unknown, and validate the gaming advice in Apollo/Sunshine and Artemis/Moonlight themselves.
 
-These are future owner tests, not results from development.
+These are owner-reported physical results; development performed no real network operations.
