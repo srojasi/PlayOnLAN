@@ -1,5 +1,7 @@
 # Sprint status
 
+The owner accepts the current v0.2.0 implementation and confirms real gaming connectivity remains functional. The latest resource run recorded 57 samples over 301.22 seconds: average CPU 0.045% of total capacity, average private working set 59.27 MiB and average private committed memory 119.22 MiB. The memory targets remain unmet; further optimization and comparative benchmarks are explicitly deferred and are not release blockers. See [memory and GO research](MEMORY_AND_GO_RESEARCH.md) for diagnostic limitations and prior investigation.
+
 The owner reports that PlayOnLAN Desktop MVP passed all 11 physical acceptance tests on the reference hardware. The reported results cover configurable SSID and password, offline AP startup, tablet authentication, accurate connection status cards, Apollo/Artemis game streaming, tablet disconnect and reconnect, restoration of streaming, shutdown with an active client, SSID disappearance and return to Normal Mode, a successful second session, and reconnection without re-entering credentials. Android reported that the PlayOnLAN connection used the 5 GHz band.
 
 The latest owner-observed streaming snapshot was 2 ms average network latency, 1 ms reported latency variance, and 0% network-dropped frames. These are owner-reported application metrics, not measurements collected by PlayOnLAN or evidence of a sustained performance benchmark. Android's band observation applies to the reference test; the channel and behavior on other hardware remain unknown.

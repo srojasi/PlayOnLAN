@@ -14,6 +14,10 @@
 - [ ] Request explicit approval for a scoped AP start/stop test, explaining possible disruption and recovery.
 - [ ] Record real publisher status, tablet authentication and clean shutdown.
 
+## Owner-accepted v0.2.0 gaming result
+
+The owner accepts the current implementation and reports functional real gaming connectivity. In the latest run (57 samples over 301.22 seconds), average CPU was 0.045% of total system capacity, average private working set was 59.27 MiB, and average private committed memory was 119.22 MiB. Memory remains above the preferred 50 MiB and 100 MiB targets. Further optimization and comparative benchmarks are deferred by the owner and are not release blockers. The remaining GO-specific radio information limitations are recorded in [memory and GO research](MEMORY_AND_GO_RESEARCH.md) and [wireless diagnostics](WIRELESS_DIAGNOSTICS.md).
+
 ## Owner-reported desktop MVP validation
 
 The owner reports all 11 physical acceptance tests passed on reference hardware: configurable credentials, offline AP startup, tablet authentication, accurate status cards, Apollo/Artemis streaming, tablet disconnect and reconnect, streaming restoration, active-client shutdown, SSID disappearance and return to Normal Mode, a second session, and reconnecting without entering credentials again. Android reported a 5 GHz connection. The latest reported streaming snapshot was 2 ms average network latency, 1 ms latency variance, and 0% network-dropped frames.

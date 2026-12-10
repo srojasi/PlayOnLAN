@@ -7,13 +7,25 @@ using PlayOnLAN.Desktop;
 internal static class Program
 {
 [STAThread]
-static int Main()
+static int Main(string[] args)
 {
     try
     {
+        if (args.Length == 1 && args[0] == "--memory-probe") return RunMemoryProbe();
+        if (args.Length == 1 && args[0] == "--read-only-diagnostics")
+        {
+            var snapshot = new PlayOnLAN.Windows.WirelessDiagnostics().Capture(Array.Empty<string>(), CancellationToken.None);
+            Check(snapshot.GoBand.State == PlayOnLAN.Core.ObservationState.Unknown);
+            Console.WriteLine($"PASS read-only WLAN discovery: {snapshot.WlanInventory.State}, interfaces: {snapshot.WlanInterfaces.Count}; GO band remains unknown");
+            return 0;
+        }
         // No window is shown and RealMode is left unchecked throughout.
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
-        var window = new MainWindow();
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        try { new PlayOnLAN.Windows.WirelessDiagnostics().Capture(Array.Empty<string>(), cancelled.Token); throw new InvalidOperationException("Cancellation ignored"); }
+        catch (OperationCanceledException) { }
+        var window = new MainWindow((_, _) => throw new System.IO.IOException("private diagnostic failure"));
         var mode = Find<CheckBox>(window, "RealMode");
         var name = Find<TextBox>(window, "NetworkName");
         var masked = Find<PasswordBox>(window, "MaskedPassword");
@@ -21,6 +33,9 @@ static int Main()
         var reveal = Find<Button>(window, "RevealButton");
         var action = Find<Button>(window, "ActionButton");
         var network = Find<TextBlock>(window, "NetworkStatus");
+        var refresh = Find<Button>(window, "DiagnosticsRefresh");
+        var diagnosticText = Find<TextBlock>(window, "DiagnosticsText");
+        var band = Find<TextBlock>(window, "BandStatus");
         Check(mode.IsChecked != true && masked.Password.Length == 8);
         name.Text = "Simulation Test";
         masked.Password = "TestPassword9";
@@ -30,6 +45,12 @@ static int Main()
             Click(action);
             Check(name.IsReadOnly && !masked.IsEnabled && visible.IsReadOnly && reveal.IsEnabled && !mode.IsEnabled);
             WaitUntil(() => network.Text == "Active");
+            if (i == 0)
+            {
+                Click(refresh);
+                WaitUntil(() => refresh.IsEnabled && diagnosticText.Text.StartsWith("Diagnostics unavailable", StringComparison.Ordinal));
+                Check(network.Text == "Active" && band.Text == "Unknown" && !diagnosticText.Text.Contains("private diagnostic failure", StringComparison.Ordinal));
+            }
             Click(reveal);
             Check(visible.Visibility == Visibility.Visible && visible.IsReadOnly && visible.Text == "TestPassword9");
             Click(reveal);
@@ -41,7 +62,23 @@ static int Main()
             Check(network.Text == "Not running");
         }
         window.Close();
-        Console.WriteLine("PASS desktop simulation: credential locking, reveal and repeated sessions");
+        var unknown = PlayOnLAN.Core.Observation<string>.Create(PlayOnLAN.Core.ObservationState.Unknown, null, "test");
+        var observedBand = PlayOnLAN.Core.Observation<string>.Create(PlayOnLAN.Core.ObservationState.Observed, "synthetic band", "test only");
+        var synthetic = new PlayOnLAN.Core.WirelessSnapshot(unknown, unknown, unknown, observedBand, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown, Array.Empty<PlayOnLAN.Core.WirelessCapability>());
+        var presentationWindow = new MainWindow((_, _) => synthetic);
+        var presentationAction = Find<Button>(presentationWindow, "ActionButton");
+        var presentationRefresh = Find<Button>(presentationWindow, "DiagnosticsRefresh");
+        var presentationBand = Find<TextBlock>(presentationWindow, "BandStatus");
+        var presentationNetwork = Find<TextBlock>(presentationWindow, "NetworkStatus");
+        Click(presentationAction);
+        WaitUntil(() => presentationNetwork.Text == "Active");
+        Click(presentationRefresh);
+        WaitUntil(() => presentationRefresh.IsEnabled && presentationBand.Text == "synthetic band");
+        Click(presentationAction);
+        WaitUntil(() => presentationAction.IsEnabled && presentationNetwork.Text == "Not running");
+        Check(presentationBand.Text == "Unknown");
+        presentationWindow.Close();
+        Console.WriteLine("PASS desktop simulation: diagnostic binding, cancellation, failure isolation, credential locking, reveal and repeated sessions");
         return 0;
     }
     catch (Exception error)
@@ -49,6 +86,32 @@ static int Main()
         Console.Error.WriteLine($"FAIL desktop simulation: {error.GetType().Name}");
         return 1;
     }
+}
+static int RunMemoryProbe()
+{
+    SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+    var window = new MainWindow();
+    var action = Find<Button>(window, "ActionButton");
+    var mode = Find<CheckBox>(window, "RealMode");
+    var network = Find<TextBlock>(window, "NetworkStatus");
+    using var process = Process.GetCurrentProcess();
+    void Snapshot(int cycles)
+    {
+        process.Refresh();
+        Console.WriteLine($"cycles={cycles} managed_bytes={GC.GetTotalMemory(false)} heap_size_bytes={GC.GetGCMemoryInfo().HeapSizeBytes} allocated_bytes={GC.GetTotalAllocatedBytes(true)} private_committed_bytes={process.PrivateMemorySize64} total_working_set_bytes={process.WorkingSet64} active_timers={System.Threading.Timer.ActiveCount}");
+    }
+    Snapshot(0);
+    for (int i = 1; i <= 100; i++)
+    {
+        Check(mode.IsChecked != true);
+        Click(action);
+        WaitUntil(() => network.Text == "Active");
+        Click(action);
+        WaitUntil(() => action.IsEnabled && network.Text == "Not running");
+        if (i is 1 or 25 or 100) Snapshot(i);
+    }
+    window.Close();
+    return 0;
 }
 static T Find<T>(Window window, string name) where T : class => (T)window.FindName(name);
 static void Check(bool condition) { if (!condition) throw new InvalidOperationException("Assertion failed"); }

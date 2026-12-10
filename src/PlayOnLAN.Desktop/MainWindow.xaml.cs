@@ -12,9 +12,15 @@ public partial class MainWindow : Window
     private bool simulated = true;
     private bool passwordRevealed;
     private bool updatingPassword;
+    private int displayPending;
+    private CancellationTokenSource? diagnosticsCancellation;
+    private string? diagnosticEndpointKey;
+    private readonly Func<IReadOnlyList<string>, CancellationToken, WirelessSnapshot> captureDiagnostics;
 
-    public MainWindow()
+    public MainWindow() : this((endpoints, token) => new WirelessDiagnostics().Capture(endpoints, token)) { }
+    public MainWindow(Func<IReadOnlyList<string>, CancellationToken, WirelessSnapshot> captureDiagnostics)
     {
+        this.captureDiagnostics = captureDiagnostics;
         InitializeComponent();
         MaskedPassword.Password = Credentials.Generate(true);
     }
@@ -35,6 +41,7 @@ public partial class MainWindow : Window
                     return;
                 }
                 ValidationMessage.Text = "";
+                ClearDiagnostics();
                 SetEditingEnabled(false);
                 simulated = RealMode.IsChecked != true;
                 ISessionPlatform platform = simulated ? new SimulatedSessionPlatform() : new WindowsSessionPlatform();
@@ -99,11 +106,56 @@ public partial class MainWindow : Window
         RevealButton.ToolTip = label;
         System.Windows.Automation.AutomationProperties.SetName(RevealButton, label);
     }
-    private void OnChanged() => Dispatcher.BeginInvoke(Display);
+    private void OnChanged()
+    {
+        if (Dispatcher.HasShutdownStarted || Interlocked.Exchange(ref displayPending, 1) != 0) return;
+        Dispatcher.BeginInvoke(() => { Interlocked.Exchange(ref displayPending, 0); Display(); });
+    }
+    private static string Show(Observation<string> value) => value.State == ObservationState.Observed ? value.Value ?? "Unknown" : value.State switch
+    {
+        ObservationState.Unavailable => "Currently unavailable",
+        ObservationState.Unsupported => "Unsupported",
+        ObservationState.AccessDenied => "Access denied",
+        _ => "Unknown"
+    };
+    private async void OnRefreshDiagnostics(object sender, RoutedEventArgs e)
+    {
+        DiagnosticsRefresh.IsEnabled = false;
+        var tokenSource = new CancellationTokenSource();
+        diagnosticsCancellation = tokenSource;
+        var captured = session;
+        var endpoints = captured?.LocalEndpoints.ToArray() ?? Array.Empty<string>();
+        var remote = captured?.RemoteEndpoints.ToArray() ?? Array.Empty<string>();
+        diagnosticEndpointKey = string.Join("|", endpoints) + "/" + string.Join("|", remote);
+        try
+        {
+            var snapshot = await Task.Run(() => captureDiagnostics(endpoints, tokenSource.Token), tokenSource.Token);
+            if (tokenSource.IsCancellationRequested || captured != session || !(session?.LocalEndpoints ?? Array.Empty<string>()).SequenceEqual(endpoints) || !(session?.RemoteEndpoints ?? Array.Empty<string>()).SequenceEqual(remote)) return;
+            BandStatus.Text = Show(snapshot.GoBand);
+            string inventory = snapshot.WlanInterfaces.Count == 0 ? Show(snapshot.WlanInventory) : string.Join("\n", snapshot.WlanInterfaces.Select(x => $"  {x.Description} ({x.Id}): {Show(x.SupportedPhys)}"));
+            DiagnosticsText.Text = $"Session interface: {Show(snapshot.SessionInterface)}\nSession interface ID: {Show(snapshot.SessionInterfaceId)}\nLocal endpoint: {(endpoints.Length == 0 ? "Unknown" : string.Join(", ", endpoints))}\nClient endpoint: {(remote.Length == 0 ? "Unknown" : string.Join(", ", remote))}\nInterface link speed (not throughput): {Show(snapshot.InterfaceLinkRate)}\nGO band / frequency / channel / width: {Show(snapshot.GoBand)} / {Show(snapshot.GoFrequency)} / {Show(snapshot.GoChannel)} / {Show(snapshot.GoChannelWidth)}\nGO TX / RX rates and signal: {Show(snapshot.GoTransmitRate)} / {Show(snapshot.GoReceiveRate)} / {Show(snapshot.GoSignal)}\nPhysical adapter / driver: {Show(snapshot.PhysicalAdapter)} / {Show(snapshot.DriverVersion)}\nSupported bands / GO capability: {Show(snapshot.SupportedBands)} / {Show(snapshot.GoCapability)}\nWLAN interface PHY capabilities (not GO operation):\n{inventory}\nObserved: {snapshot.WlanInventory.Timestamp.LocalDateTime:g} (source: {snapshot.WlanInventory.Source})";
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { DiagnosticsText.Text = $"Diagnostics unavailable ({error.GetType().Name}); session is unaffected."; }
+        finally
+        {
+            if (ReferenceEquals(diagnosticsCancellation, tokenSource)) diagnosticsCancellation = null;
+            tokenSource.Dispose();
+            DiagnosticsRefresh.IsEnabled = true;
+        }
+    }
+    private void ClearDiagnostics()
+    {
+        diagnosticsCancellation?.Cancel();
+        diagnosticEndpointKey = null;
+        BandStatus.Text = "Unknown";
+        DiagnosticsText.Text = "Session changed. Refresh diagnostics.";
+    }
     private void Display()
     {
         if (session is null) return;
         var state = session.State;
+        if (diagnosticEndpointKey is not null && diagnosticEndpointKey != string.Join("|", session.LocalEndpoints) + "/" + string.Join("|", session.RemoteEndpoints)) ClearDiagnostics();
         var presentation = SessionPresentation.From(state, session.PublisherStatus, session.PublisherError, session.LocalEndpoints);
         StateLabel.Text = $"{presentation.State}{(simulated ? " (simulated)" : "")}";
         StateDescription.Text = presentation.Description;
@@ -118,6 +170,7 @@ public partial class MainWindow : Window
     {
         if (session is null) return;
         var current = session;
+        ClearDiagnostics();
         var outcome = await current.StopAsync();
         if (outcome != SessionShutdown.Confirmed) { Display(); return; }
         current.Changed -= OnChanged;
@@ -134,6 +187,7 @@ public partial class MainWindow : Window
     }
     protected override async void OnClosing(CancelEventArgs e)
     {
+        diagnosticsCancellation?.Cancel();
         if (session is not null && !allowClose)
         {
             e.Cancel = true;

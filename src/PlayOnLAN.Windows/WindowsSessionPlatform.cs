@@ -52,8 +52,12 @@ public sealed class WindowsSessionPlatform : ISessionPlatform
                     if (device is null) return null;
                     try
                     {
-                        var endpoints = device.GetConnectionEndpointPairs().Select(pair => pair.LocalHostName?.CanonicalName ?? "unknown").ToArray();
-                        return new SessionClient(new WindowsClientConnection(device), endpoints);
+                        var pairs = device.GetConnectionEndpointPairs();
+                        var endpoints = pairs.Select(pair => pair.LocalHostName?.CanonicalName ?? "unknown").ToArray();
+                        string[] remoteEndpoints;
+                        try { remoteEndpoints = pairs.Select(pair => pair.RemoteHostName?.CanonicalName ?? "unknown").ToArray(); }
+                        catch { remoteEndpoints = Array.Empty<string>(); } // Optional diagnostics must not reject the client.
+                        return new SessionClient(new WindowsClientConnection(device), endpoints, remoteEndpoints);
                     }
                     catch { device.Dispose(); throw; }
                 }

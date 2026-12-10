@@ -5,7 +5,7 @@ namespace PlayOnLAN.Core;
 public enum SessionState { Normal, Starting, WaitingForClient, ClientConnected, Stopping, RecoveryRequired }
 public enum PublisherStatus { Created, Started, Stopped, Aborted }
 public enum SessionShutdown { Confirmed, NotStarted, RecoveryRequired }
-public sealed record SessionClient(IDisposable Resource, IReadOnlyList<string> LocalEndpoints);
+public sealed record SessionClient(IDisposable Resource, IReadOnlyList<string> LocalEndpoints, IReadOnlyList<string>? RemoteEndpoints = null);
 
 // A platform resource may report loss of the underlying connection.
 public interface IClientConnection : IDisposable
@@ -37,6 +37,7 @@ public sealed class SessionEngine
     private PublisherStatus publisherStatus = PublisherStatus.Created;
     private string publisherError = "";
     private IReadOnlyList<string> endpoints = Array.Empty<string>();
+    private IReadOnlyList<string> remoteEndpoints = Array.Empty<string>();
     private IDisposable? activeClient;
     private string? password;
     private string ssid = "PlayOnLAN";
@@ -56,6 +57,7 @@ public sealed class SessionEngine
     public string? Password { get { lock (gate) return password; } }
     public string Ssid { get { lock (gate) return ssid; } }
     public IReadOnlyList<string> LocalEndpoints { get { lock (gate) return endpoints; } }
+    public IReadOnlyList<string> RemoteEndpoints { get { lock (gate) return remoteEndpoints; } }
     public string FailureReason => lifecycle.FailureReason;
     public Task StopRequested => lifecycle.StopRequested;
 
@@ -109,6 +111,7 @@ public sealed class SessionEngine
         {
             password = null;
             endpoints = Array.Empty<string>();
+            remoteEndpoints = Array.Empty<string>();
             activeClient = null;
             state = outcome == ShutdownOutcome.RecoveryRequired ? SessionState.RecoveryRequired : SessionState.Normal;
         }
@@ -147,6 +150,7 @@ public sealed class SessionEngine
             if (state is not (SessionState.Starting or SessionState.WaitingForClient or SessionState.ClientConnected)) return;
             activeClient = resource;
             endpoints = client.LocalEndpoints.ToArray();
+            remoteEndpoints = client.RemoteEndpoints?.ToArray() ?? Array.Empty<string>();
             state = SessionState.ClientConnected;
         }
         if (resource is IClientConnection connection)
@@ -174,6 +178,7 @@ public sealed class SessionEngine
             {
                 activeClient = null;
                 endpoints = Array.Empty<string>();
+                remoteEndpoints = Array.Empty<string>();
                 if (state == SessionState.ClientConnected) state = publisherStatus == PublisherStatus.Started ? SessionState.WaitingForClient : SessionState.Starting;
                 changed = true;
             }

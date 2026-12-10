@@ -202,6 +202,57 @@ await Run("desktop presentation shows only observed session data", () =>
     Check(recovery.Network == "Unknown" && recovery.Clients == "Unknown" && recovery.HostIp == "Unknown" && !recovery.Description.Contains("RadioNotAvailable", StringComparison.Ordinal));
     return Task.CompletedTask;
 });
+await Run("diagnostic interface selection uses unique session endpoint only", () =>
+{
+    var upstream = new PlayOnLAN.Core.InterfaceCandidate("physical", "Upstream", "Wi-Fi", new[] { System.Net.IPAddress.Parse("192.168.1.2") }, 1000000000);
+    var go = new PlayOnLAN.Core.InterfaceCandidate("virtual", "Session", "Device", new[] { System.Net.IPAddress.Parse("192.168.137.1") }, 500000000);
+    var other = new PlayOnLAN.Core.InterfaceCandidate("other", "Other", "Wi-Fi", new[] { System.Net.IPAddress.Parse("10.0.0.4") }, 100000000);
+    Check(PlayOnLAN.Core.WirelessInterpretation.SelectSessionInterface(new[] { "192.168.137.1" }, new[] { upstream, other, go }) == go);
+    Check(PlayOnLAN.Core.WirelessInterpretation.SelectSessionInterface(new[] { "unknown" }, new[] { upstream, go }) is null);
+    Check(PlayOnLAN.Core.WirelessInterpretation.SelectSessionInterface(new[] { "192.168.137.1" }, new[] { go, go with { Id="duplicate" } }) is null);
+    Check(PlayOnLAN.Core.WirelessInterpretation.SelectSessionInterface(new[] { "127.0.0.1" }, new[] { upstream, go }) is null);
+    return Task.CompletedTask;
+});
+await Run("diagnostics preserve availability and capability semantics", () =>
+{
+    Check(PlayOnLAN.Core.WirelessInterpretation.FromWindowsError(0) == PlayOnLAN.Core.ObservationState.Observed);
+    Check(PlayOnLAN.Core.WirelessInterpretation.FromWindowsError(5) == PlayOnLAN.Core.ObservationState.AccessDenied);
+    Check(PlayOnLAN.Core.WirelessInterpretation.FromWindowsError(50) == PlayOnLAN.Core.ObservationState.Unsupported);
+    Check(PlayOnLAN.Core.WirelessInterpretation.FromWindowsError(5023) == PlayOnLAN.Core.ObservationState.Unavailable);
+    Check(PlayOnLAN.Core.WirelessInterpretation.FromWindowsError(9999) == PlayOnLAN.Core.ObservationState.Unknown);
+    Check(PlayOnLAN.Core.WirelessInterpretation.DescribePhy(10) == "802.11ax");
+    Check(PlayOnLAN.Core.WirelessInterpretation.DescribePhy(123).StartsWith("Unknown", StringComparison.Ordinal));
+    Check(PlayOnLAN.Core.WirelessInterpretation.FormatLinkRate(1200000000).StartsWith("1200", StringComparison.Ordinal));
+    Check(PlayOnLAN.Core.WirelessInterpretation.FormatLinkRate(0) == "Unknown");
+    return Task.CompletedTask;
+});
+await Run("remote client endpoints are scoped to the current session", async () =>
+{
+    var platform = new TestPlatform(); var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    engine.Start(); await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    var client = new TestConnection();
+    platform.Connect(() => Task.FromResult<PlayOnLAN.Core.SessionClient?>(new(client, new[] { "192.0.2.1" }, new[] { "192.0.2.2" })));
+    await WaitUntil(() => engine.RemoteEndpoints.Count == 1);
+    Check(engine.RemoteEndpoints[0] == "192.0.2.2");
+    client.Disconnect(); await WaitUntil(() => engine.RemoteEndpoints.Count == 0);
+    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.Confirmed);
+});
+await Run("completed bounded waits release their timeout timers", async () =>
+{
+    long before = System.Threading.Timer.ActiveCount;
+    for (int i = 0; i < 100; i++)
+    {
+        var operation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<bool> waiting = PublisherCoordinator.CompletesWithinAsync(operation.Task, TimeSpan.FromSeconds(30));
+        operation.SetResult();
+        Check(await waiting);
+    }
+    Check(System.Threading.Timer.ActiveCount <= before + 2);
+    var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    Check(!await PublisherCoordinator.CompletesWithinAsync(pending.Task, TimeSpan.FromMilliseconds(20)));
+    Check(!pending.Task.IsCompleted);
+    pending.SetResult();
+});
 await Run("credential policies produce permitted lengths", () =>
 {
     string development = PlayOnLAN.Core.Credentials.Generate(true);

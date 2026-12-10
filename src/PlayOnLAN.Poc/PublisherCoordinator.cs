@@ -114,7 +114,7 @@ internal sealed class PublisherCoordinator
             if (start is null) return Finish(uncertain ? ShutdownOutcome.RecoveryRequired : ShutdownOutcome.NotStarted);
             if (start is not null)
             {
-                if (await Task.WhenAny(start, Task.Delay(timeout)).ConfigureAwait(false) != start)
+                if (!await CompletesWithinAsync(start, timeout).ConfigureAwait(false))
                 {
                     _ = StopAfterLateStartAsync(start, stop);
                     return Finish(ShutdownOutcome.RecoveryRequired, "Publisher startup did not finish before the shutdown deadline.");
@@ -127,13 +127,13 @@ internal sealed class PublisherCoordinator
                 lock (sync) stopInvoked = true;
                 await stop().ConfigureAwait(false);
             });
-            if (await Task.WhenAny(operation, Task.Delay(timeout)).ConfigureAwait(false) != operation)
+            if (!await CompletesWithinAsync(operation, timeout).ConfigureAwait(false))
             {
                 _ = ObserveLateAsync(operation);
                 return Finish(ShutdownOutcome.RecoveryRequired, "Publisher stop request timed out.");
             }
             await operation.ConfigureAwait(false);
-            if (await Task.WhenAny(stopped.Task, Task.Delay(timeout)).ConfigureAwait(false) != stopped.Task)
+            if (!await CompletesWithinAsync(stopped.Task, timeout).ConfigureAwait(false))
                 return Finish(ShutdownOutcome.RecoveryRequired, "Publisher stop confirmation timed out.");
             return Finish(uncertain ? ShutdownOutcome.RecoveryRequired : ShutdownOutcome.Confirmed,
                 uncertain ? "Client cleanup or publisher startup remains uncertain." : null);
@@ -167,10 +167,20 @@ internal sealed class PublisherCoordinator
         catch { /* Result is already recovery-required; observe the late failure. */ }
     }
 
+    // Dispose timeout timers immediately after a successful operation; never cancel the operation itself.
+    public static async Task<bool> CompletesWithinAsync(Task operation, TimeSpan timeout)
+    {
+        if (operation.IsCompleted) return true;
+        using var timerCancellation = new CancellationTokenSource();
+        Task timer = Task.Delay(timeout, timerCancellation.Token);
+        try { return await Task.WhenAny(operation, timer).ConfigureAwait(false) == operation; }
+        finally { timerCancellation.Cancel(); }
+    }
+
     public static async Task<bool> DetachAsync(Action detach, TimeSpan timeout)
     {
         Task operation = Task.Run(detach);
-        if (await Task.WhenAny(operation, Task.Delay(timeout)).ConfigureAwait(false) != operation)
+        if (!await CompletesWithinAsync(operation, timeout).ConfigureAwait(false))
         {
             _ = ObserveLateAsync(operation);
             return false;
