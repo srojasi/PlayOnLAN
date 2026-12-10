@@ -253,6 +253,32 @@ await Run("completed bounded waits release their timeout timers", async () =>
     Check(!pending.Task.IsCompleted);
     pending.SetResult();
 });
+await Run("host detection distinguishes installation, running and unknown identity", () =>
+{
+    const string apollo = @"C:\Program Files\Apollo\Sunshine.exe";
+    var baseline = new PlayOnLAN.Core.HostEvidence(PlayOnLAN.Core.HostKind.Apollo, apollo, false, null, Array.Empty<string?>());
+    Check(PlayOnLAN.Core.StreamingHostInterpretation.Interpret(baseline).Presence == PlayOnLAN.Core.HostPresence.NotDetected);
+    Check(PlayOnLAN.Core.StreamingHostInterpretation.Interpret(baseline with { FileExists = true, Version = "1.2" }).Presence == PlayOnLAN.Core.HostPresence.Detected);
+    Check(PlayOnLAN.Core.StreamingHostInterpretation.Interpret(baseline with { RunningPaths = new[] { apollo.ToLowerInvariant() } }).Presence == PlayOnLAN.Core.HostPresence.Running);
+    Check(PlayOnLAN.Core.StreamingHostInterpretation.Interpret(baseline with { RunningPaths = new string?[] { null } }).Presence == PlayOnLAN.Core.HostPresence.IdentityUnavailable);
+    Check(PlayOnLAN.Core.StreamingHostInterpretation.Interpret(baseline with { RunningPaths = new[] { @"C:\Other\Sunshine.exe" } }).Presence == PlayOnLAN.Core.HostPresence.NotDetected);
+    return Task.CompletedTask;
+});
+await Run("upstream observation rejects ambiguous or incomplete physical candidates", () =>
+{
+    var physical = new PlayOnLAN.Core.UpstreamCandidate(true, true, true, "example");
+    var offline = new PlayOnLAN.Core.UpstreamCandidate(true, false, true, null);
+    var virtualConnected = new PlayOnLAN.Core.UpstreamCandidate(false, true, true, "virtual");
+    var ambiguous = new PlayOnLAN.Core.UpstreamCandidate(true, false, false, null);
+    var connectedResult = PlayOnLAN.Core.UpstreamInterpretation.Interpret(new[] { physical, virtualConnected }, true);
+    Check(connectedResult.Availability == PlayOnLAN.Core.UpstreamAvailability.Connected && connectedResult.Profile == "example");
+    Check(PlayOnLAN.Core.UpstreamInterpretation.Interpret(new[] { offline }, true).Availability == PlayOnLAN.Core.UpstreamAvailability.Offline);
+    Check(PlayOnLAN.Core.UpstreamInterpretation.Interpret(new[] { physical, physical }, true).Availability == PlayOnLAN.Core.UpstreamAvailability.Unavailable);
+    Check(PlayOnLAN.Core.UpstreamInterpretation.Interpret(new[] { physical, ambiguous }, true).Availability == PlayOnLAN.Core.UpstreamAvailability.Unavailable);
+    Check(PlayOnLAN.Core.UpstreamInterpretation.Interpret(new[] { physical }, false).Availability == PlayOnLAN.Core.UpstreamAvailability.Unavailable);
+    Check(PlayOnLAN.Core.UpstreamInterpretation.Interpret(new[] { virtualConnected }, true).Availability == PlayOnLAN.Core.UpstreamAvailability.Unavailable);
+    return Task.CompletedTask;
+});
 await Run("credential policies produce permitted lengths", () =>
 {
     string development = PlayOnLAN.Core.Credentials.Generate(true);

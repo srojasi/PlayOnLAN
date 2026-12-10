@@ -16,11 +16,17 @@ public partial class MainWindow : Window
     private CancellationTokenSource? diagnosticsCancellation;
     private string? diagnosticEndpointKey;
     private readonly Func<IReadOnlyList<string>, CancellationToken, WirelessSnapshot> captureDiagnostics;
+    private readonly Func<StreamingHostSnapshot> captureHosts;
+    private readonly Func<UpstreamObservation> captureUpstream;
 
     public MainWindow() : this((endpoints, token) => new WirelessDiagnostics().Capture(endpoints, token)) { }
     public MainWindow(Func<IReadOnlyList<string>, CancellationToken, WirelessSnapshot> captureDiagnostics)
+        : this(captureDiagnostics, () => new StreamingHostDiscovery().Capture(), () => new UpstreamDiscovery().Capture()) { }
+    public MainWindow(Func<IReadOnlyList<string>, CancellationToken, WirelessSnapshot> captureDiagnostics, Func<StreamingHostSnapshot> captureHosts, Func<UpstreamObservation> captureUpstream)
     {
         this.captureDiagnostics = captureDiagnostics;
+        this.captureHosts = captureHosts;
+        this.captureUpstream = captureUpstream;
         InitializeComponent();
         MaskedPassword.Password = Credentials.Generate(true);
     }
@@ -106,6 +112,40 @@ public partial class MainWindow : Window
         RevealButton.ToolTip = label;
         System.Windows.Automation.AutomationProperties.SetName(RevealButton, label);
     }
+    private async void OnRefreshUpstream(object sender, RoutedEventArgs e)
+    {
+        UpstreamRefresh.IsEnabled = false;
+        try
+        {
+            var result = await Task.Run(captureUpstream);
+            UpstreamStatusLabel.Text = result.Availability switch
+            {
+                UpstreamAvailability.Connected => $"Upstream Wi-Fi profile: {result.Profile}",
+                UpstreamAvailability.Offline => "Upstream Wi-Fi: offline",
+                _ => "Upstream Wi-Fi: unavailable or ambiguous"
+            };
+        }
+        catch { UpstreamStatusLabel.Text = "Upstream Wi-Fi: unavailable or ambiguous"; }
+        finally { UpstreamRefresh.IsEnabled = true; }
+    }
+    private async void OnRefreshHosts(object sender, RoutedEventArgs e)
+    {
+        HostRefresh.IsEnabled = false;
+        try
+        {
+            var result = await Task.Run(captureHosts);
+            HostStatusLabel.Text = string.Join("; ", result.Hosts.Select(host => $"{host.Kind}: {HostLabel(host.Presence)}{(host.Version is null ? "" : " (" + host.Version + ")")}")) + $"; compatible service: {result.SharedServiceState}. Readiness and streaming: unknown.";
+        }
+        catch { HostStatusLabel.Text = "Streaming host information unavailable. Readiness and streaming: unknown."; }
+        finally { HostRefresh.IsEnabled = true; }
+    }
+    private static string HostLabel(HostPresence presence) => presence switch
+    {
+        HostPresence.Running => "running",
+        HostPresence.Detected => "detected",
+        HostPresence.IdentityUnavailable => "identity unavailable",
+        _ => "not detected"
+    };
     private void OnChanged()
     {
         if (Dispatcher.HasShutdownStarted || Interlocked.Exchange(ref displayPending, 1) != 0) return;

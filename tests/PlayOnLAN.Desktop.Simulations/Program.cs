@@ -25,7 +25,9 @@ static int Main(string[] args)
         cancelled.Cancel();
         try { new PlayOnLAN.Windows.WirelessDiagnostics().Capture(Array.Empty<string>(), cancelled.Token); throw new InvalidOperationException("Cancellation ignored"); }
         catch (OperationCanceledException) { }
-        var window = new MainWindow((_, _) => throw new System.IO.IOException("private diagnostic failure"));
+        var window = new MainWindow((_, _) => throw new System.IO.IOException("private diagnostic failure"), () => new PlayOnLAN.Windows.StreamingHostSnapshot(
+            new[] { new PlayOnLAN.Core.HostStatus(PlayOnLAN.Core.HostKind.Apollo, PlayOnLAN.Core.HostPresence.Running, "test-version") }, "Unknown"),
+            () => new PlayOnLAN.Core.UpstreamObservation(PlayOnLAN.Core.UpstreamAvailability.Connected, "Synthetic profile"));
         var mode = Find<CheckBox>(window, "RealMode");
         var name = Find<TextBox>(window, "NetworkName");
         var masked = Find<PasswordBox>(window, "MaskedPassword");
@@ -36,6 +38,15 @@ static int Main(string[] args)
         var refresh = Find<Button>(window, "DiagnosticsRefresh");
         var diagnosticText = Find<TextBlock>(window, "DiagnosticsText");
         var band = Find<TextBlock>(window, "BandStatus");
+        var hostRefresh = Find<Button>(window, "HostRefresh");
+        var hostStatus = Find<TextBlock>(window, "HostStatusLabel");
+        Click(hostRefresh);
+        WaitUntil(() => hostRefresh.IsEnabled && hostStatus.Text.Contains("Apollo: running", StringComparison.Ordinal));
+        Check(hostStatus.Text.Contains("Readiness and streaming: unknown", StringComparison.Ordinal));
+        var upstreamRefresh = Find<Button>(window, "UpstreamRefresh");
+        var upstreamStatus = Find<TextBlock>(window, "UpstreamStatusLabel");
+        Click(upstreamRefresh);
+        WaitUntil(() => upstreamRefresh.IsEnabled && upstreamStatus.Text.Contains("Synthetic profile", StringComparison.Ordinal));
         Check(mode.IsChecked != true && masked.Password.Length == 8);
         name.Text = "Simulation Test";
         masked.Password = "TestPassword9";
@@ -78,7 +89,7 @@ static int Main(string[] args)
         WaitUntil(() => presentationAction.IsEnabled && presentationNetwork.Text == "Not running");
         Check(presentationBand.Text == "Unknown");
         presentationWindow.Close();
-        Console.WriteLine("PASS desktop simulation: diagnostic binding, cancellation, failure isolation, credential locking, reveal and repeated sessions");
+        Console.WriteLine("PASS desktop simulation: host and diagnostic binding, cancellation, failure isolation, credential locking, reveal and repeated sessions");
         return 0;
     }
     catch (Exception error)
