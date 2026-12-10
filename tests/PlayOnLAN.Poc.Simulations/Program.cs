@@ -2,6 +2,22 @@ using PlayOnLAN.Poc;
 
 int passed = 0;
 int failed = 0;
+await Run("WLAN disconnection waits through a transitional interface state", async () =>
+{
+    var native = new FakeWlanTransport();
+    var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native, TimeSpan.FromSeconds(1));
+    native.AfterDisconnect = () =>
+    {
+        native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Unavailable, Profile = null };
+        native.Emit(PlayOnLAN.Core.WlanEventKind.Other);
+    };
+    Task<PlayOnLAN.Core.UpstreamPreparation> pending = control.DisconnectAsync(CancellationToken.None);
+    Check(!pending.IsCompleted);
+    native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null };
+    native.Emit(PlayOnLAN.Core.WlanEventKind.Disconnected);
+    Check(await pending == PlayOnLAN.Core.UpstreamPreparation.Disconnected);
+    await control.CloseAsync();
+});
 await Run("native disconnect rejection cannot start AP or trigger restoration", async () =>
 {
     var native = new FakeWlanTransport { RejectDisconnect = true };

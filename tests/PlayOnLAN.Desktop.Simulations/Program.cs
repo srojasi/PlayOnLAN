@@ -41,10 +41,13 @@ static int Main(string[] args)
         catch (OperationCanceledException) { }
         DesktopUpstream? dedicated = null;
         bool delayDedicated = true;
+        bool blockFactory = false;
+        using var factoryEntered = new ManualResetEventSlim();
+        using var factoryContinue = new ManualResetEventSlim();
         var window = new MainWindow((_, _) => throw new System.IO.IOException("private diagnostic failure"), () => new PlayOnLAN.Windows.StreamingHostSnapshot(
             new[] { new PlayOnLAN.Core.HostStatus(PlayOnLAN.Core.HostKind.Apollo, PlayOnLAN.Core.HostPresence.Running, "test-version") }, "Unknown"),
             () => new PlayOnLAN.Core.UpstreamObservation(PlayOnLAN.Core.UpstreamAvailability.Connected, "Synthetic profile"),
-            isSimulation => { Check(isSimulation); dedicated = new DesktopUpstream(); if (!delayDedicated) dedicated.Complete(); return dedicated; });
+            isSimulation => { Check(isSimulation); if (blockFactory) { factoryEntered.Set(); if (!factoryContinue.Wait(TimeSpan.FromSeconds(3))) throw new TimeoutException(); } dedicated = new DesktopUpstream(); if (!delayDedicated) dedicated.Complete(); return dedicated; });
         var mode = Find<CheckBox>(window, "RealMode");
         var name = Find<TextBox>(window, "NetworkName");
         var masked = Find<PasswordBox>(window, "MaskedPassword");
@@ -100,17 +103,27 @@ static int Main(string[] args)
         WaitUntil(() => action.IsEnabled && policy.IsEnabled && !name.IsReadOnly);
         Check(dedicated.Restores == 0 && network.Text == "Not running");
         delayDedicated = false;
+        Action? staleHandler = null;
         for (int i = 0; i < 2; i++)
         {
             Click(action);
             WaitUntil(() => network.Text == "Active");
             Check(!policy.IsEnabled && name.IsReadOnly);
+            if (i == 1) staleHandler = (Action)typeof(MainWindow).GetField("sessionChanged", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(window)!;
             Click(action);
             WaitUntil(() => action.IsEnabled && policy.IsEnabled && network.Text == "Not running");
         }
         bool windowClosed = false;
         window.Closed += (_, _) => windowClosed = true;
+        blockFactory = true;
         Click(action);
+        WaitUntil(() => factoryEntered.IsSet);
+        staleHandler!();
+        bool dispatcherDrained = false;
+        window.Dispatcher.BeginInvoke(() => dispatcherDrained = true);
+        WaitUntil(() => dispatcherDrained);
+        Check(!policy.IsEnabled && !action.IsEnabled);
+        factoryContinue.Set();
         WaitUntil(() => network.Text == "Active");
         window.Close();
         WaitUntil(() => windowClosed);

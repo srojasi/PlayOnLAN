@@ -12,7 +12,7 @@ public partial class MainWindow : Window
     private bool simulated = true;
     private bool passwordRevealed;
     private bool updatingPassword;
-    private int displayPending;
+    private Action? sessionChanged;
     private CancellationTokenSource? diagnosticsCancellation;
     private string? diagnosticEndpointKey;
     private readonly Func<IReadOnlyList<string>, CancellationToken, WirelessSnapshot> captureDiagnostics;
@@ -55,10 +55,22 @@ public partial class MainWindow : Window
                 simulated = RealMode.IsChecked != true;
                 ISessionPlatform platform = simulated ? new SimulatedSessionPlatform() : new WindowsSessionPlatform();
                 session = new SessionEngine(platform);
-                session.Changed += OnChanged;
+                var current = session;
+                int displayPending = 0;
+                sessionChanged = () =>
+                {
+                    if (Dispatcher.HasShutdownStarted || Interlocked.Exchange(ref displayPending, 1) != 0) return;
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        Interlocked.Exchange(ref displayPending, 0);
+                        if (!ReferenceEquals(session, current)) return;
+                        Display();
+                        if (current.State == SessionState.Normal) _ = StopSessionAsync();
+                    });
+                };
+                current.Changed += sessionChanged;
                 RealMode.IsEnabled = false;
                 ModeLabel.Text = simulated ? "SIMULATION - NO NETWORK CHANGES" : "REAL WI-FI DIRECT SESSION";
-                var current = session;
                 if (ConnectionPolicy.SelectedIndex == 1)
                 {
                     PreparationStatus.Text = "Network preparation: opening WLAN notifications";
@@ -170,16 +182,6 @@ public partial class MainWindow : Window
         HostPresence.IdentityUnavailable => "identity unavailable",
         _ => "not detected"
     };
-    private void OnChanged()
-    {
-        if (Dispatcher.HasShutdownStarted || Interlocked.Exchange(ref displayPending, 1) != 0) return;
-        Dispatcher.BeginInvoke(() =>
-        {
-            Interlocked.Exchange(ref displayPending, 0);
-            Display();
-            if (session?.State == SessionState.Normal) _ = StopSessionAsync();
-        });
-    }
     private static string Show(Observation<string> value) => value.State == ObservationState.Observed ? value.Value ?? "Unknown" : value.State switch
     {
         ObservationState.Unavailable => "Currently unavailable",
@@ -245,7 +247,8 @@ public partial class MainWindow : Window
         if (outcome == SessionShutdown.RecoveryRequired) { Display(); return; }
         if (session != current) return;
         if (ConnectionPolicy.SelectedIndex == 1) PreparationStatus.Text = $"Network preparation/restoration: {current.NetworkStatus}";
-        current.Changed -= OnChanged;
+        current.Changed -= sessionChanged;
+        sessionChanged = null;
         session = null;
         UpstreamStatusLabel.Text = "Upstream Wi-Fi: refresh for current status";
         RealMode.IsEnabled = true;

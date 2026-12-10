@@ -80,7 +80,8 @@ public sealed class VerifiedUpstreamControl : IUpstreamControl
                     owned = true;
                     return UpstreamPreparation.Disconnected;
                 }
-                if (observed.Availability == UpstreamAvailability.Unavailable) return UpstreamPreparation.Uncertain;
+                // Windows can report a transitional interface state before its
+                // disconnection notification. Wait for the event or deadline.
                 await current.Signal.WaitAsync(timer.Token).ConfigureAwait(false);
             }
         }
