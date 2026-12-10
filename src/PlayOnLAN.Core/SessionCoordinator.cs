@@ -2,7 +2,7 @@ using PlayOnLAN.Poc;
 
 namespace PlayOnLAN.Core;
 
-public enum SessionState { Normal, Starting, WaitingForClient, ClientConnected, Stopping, RecoveryRequired }
+public enum SessionState { Normal, Starting, WaitingForClient, ClientConnected, Stopping, RecoveryRequired, Preparing }
 public enum PublisherStatus { Created, Started, Stopped, Aborted }
 public enum SessionShutdown { Confirmed, NotStarted, RecoveryRequired }
 public sealed record SessionClient(IDisposable Resource, IReadOnlyList<string> LocalEndpoints, IReadOnlyList<string>? RemoteEndpoints = null);
@@ -42,6 +42,12 @@ public sealed class SessionEngine
     private string? password;
     private string ssid = "PlayOnLAN";
     private bool used;
+    private IUpstreamControl? upstream;
+    private CancellationTokenSource? preparationCancellation;
+    private Task? preparation;
+    private bool upstreamOwned;
+    private bool preparationUncertain;
+    private string networkStatus = "Not changed";
 
     public SessionEngine(ISessionPlatform platform, TimeSpan? timeout = null)
     {
@@ -60,6 +66,7 @@ public sealed class SessionEngine
     public IReadOnlyList<string> RemoteEndpoints { get { lock (gate) return remoteEndpoints; } }
     public string FailureReason => lifecycle.FailureReason;
     public Task StopRequested => lifecycle.StopRequested;
+    public string NetworkStatus { get { lock (gate) return networkStatus; } }
 
     private void Notify() { try { Changed?.Invoke(); } catch { /* Frontends cannot interrupt cleanup. */ } }
     public void Start(bool testPassword = false) => Start("PlayOnLAN", Credentials.Generate(testPassword));
@@ -70,18 +77,84 @@ public sealed class SessionEngine
         if (error is not null) throw new ArgumentException(error);
         lock (gate)
         {
-            if (used) throw new InvalidOperationException("A session engine can only be started once.");
+            if (used || shutdown is not null) throw new InvalidOperationException("A session engine can only be started once and cannot start after shutdown.");
             used = true;
-            ssid = networkName;
-            password = networkPassword;
-            state = SessionState.Starting;
-            platform.PublisherChanged += OnPublisherChanged;
-            platform.ClientRequested += OnClientRequested;
-            if (!lifecycle.TryStart(() => { platform.Start(networkName, networkPassword); return Task.CompletedTask; }))
-                throw new InvalidOperationException("Session cannot start.");
+            StartPublisher(networkName, networkPassword);
         }
         Notify();
         _ = StopOnRequestAsync();
+    }
+
+    // Caller holds gate and has already reserved this engine instance.
+    private void StartPublisher(string networkName, string networkPassword)
+    {
+        ssid = networkName;
+        password = networkPassword;
+        state = SessionState.Starting;
+        platform.PublisherChanged += OnPublisherChanged;
+        platform.ClientRequested += OnClientRequested;
+        if (!lifecycle.TryStart(() => { platform.Start(networkName, networkPassword); return Task.CompletedTask; }))
+            throw new InvalidOperationException("Session cannot start.");
+    }
+
+    public Task StartDedicatedAsync(string networkName, string networkPassword, IUpstreamControl control, CancellationToken cancellationToken = default)
+    {
+        string? error = NetworkSettings.Validate(networkName, networkPassword);
+        if (error is not null) throw new ArgumentException(error);
+        ArgumentNullException.ThrowIfNull(control);
+        lock (gate)
+        {
+            if (used || shutdown is not null) throw new InvalidOperationException("A session engine can only be started once and cannot start after shutdown.");
+            used = true;
+            state = SessionState.Preparing;
+            upstream = control;
+            networkStatus = "Preparing upstream Wi-Fi";
+            preparationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            preparation = Task.Run(() => PrepareAsync(networkName, networkPassword, preparationCancellation.Token));
+        }
+        Notify();
+        return preparation;
+    }
+
+    private async Task PrepareAsync(string networkName, string networkPassword, CancellationToken cancellationToken)
+    {
+        bool started = false;
+        try
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                lock (gate) networkStatus = "Preparation cancelled before network changes";
+                return;
+            }
+            UpstreamPreparation result = await upstream!.DisconnectAsync(cancellationToken).WaitAsync(timeout).ConfigureAwait(false);
+            lock (gate)
+            {
+                upstreamOwned = result == UpstreamPreparation.Disconnected;
+                preparationUncertain = result == UpstreamPreparation.Uncertain;
+                networkStatus = result switch
+                {
+                    UpstreamPreparation.AlreadyOffline => "Already offline",
+                    UpstreamPreparation.Disconnected => "Upstream disconnected by PlayOnLAN",
+                    UpstreamPreparation.Failed => "Could not disconnect upstream Wi-Fi",
+                    _ => "Upstream transition uncertain; manual recovery required"
+                };
+                if (result is UpstreamPreparation.AlreadyOffline or UpstreamPreparation.Disconnected && shutdown is null && !cancellationToken.IsCancellationRequested)
+                {
+                    StartPublisher(networkName, networkPassword);
+                    started = true;
+                }
+            }
+        }
+        catch
+        {
+            lock (gate) { preparationUncertain = true; networkStatus = "Upstream transition uncertain; manual recovery required"; }
+        }
+        finally
+        {
+            Notify();
+            if (started) _ = StopOnRequestAsync();
+            else _ = Task.Run(StopAsync);
+        }
     }
     private async Task StopOnRequestAsync()
     {
@@ -94,19 +167,52 @@ public sealed class SessionEngine
         {
             if (shutdown is not null) return shutdown;
             state = SessionState.Stopping;
+            var cancellation = preparationCancellation;
             clients.Stop();
             lifecycle.RequestStop();
-            shutdown = Task.Run(StopCoreAsync);
+            Task cancellationFinished = cancellation is null ? Task.CompletedTask : Task.Run(cancellation.Cancel);
+            shutdown = Task.Run(() => StopCoreAsync(cancellationFinished));
         }
         Notify();
         return shutdown;
     }
-    private async Task<SessionShutdown> StopCoreAsync()
+    private async Task<SessionShutdown> StopCoreAsync(Task cancellationFinished)
     {
+        bool cancellationCompleted = await PublisherCoordinator.CompletesWithinAsync(cancellationFinished, timeout).ConfigureAwait(false);
+        if (cancellationCompleted)
+        {
+            try { await cancellationFinished.ConfigureAwait(false); }
+            catch { lock (gate) preparationUncertain = true; }
+        }
+        else { lock (gate) preparationUncertain = true; }
+        bool preparationCompleted = preparation is null || await PublisherCoordinator.CompletesWithinAsync(preparation, timeout).ConfigureAwait(false);
+        if (!preparationCompleted) { lock (gate) preparationUncertain = true; }
         bool detached = await PublisherCoordinator.DetachAsync(platform.DetachClientHandler, timeout).ConfigureAwait(false);
         bool cleaned = await clients.WaitForCleanupAsync(timeout).ConfigureAwait(false);
         ShutdownOutcome outcome = await lifecycle.StopAsync(() => { platform.Stop(); return Task.CompletedTask; }, timeout, !detached || !cleaned).ConfigureAwait(false);
-        if (!await PublisherCoordinator.DetachAsync(platform.DetachPublisherHandler, timeout).ConfigureAwait(false)) outcome = ShutdownOutcome.RecoveryRequired;
+        bool publisherDetached = await PublisherCoordinator.DetachAsync(platform.DetachPublisherHandler, timeout).ConfigureAwait(false);
+        if (!publisherDetached) outcome = ShutdownOutcome.RecoveryRequired;
+        bool restore;
+        lock (gate) restore = upstreamOwned && preparationCompleted && !preparationUncertain && detached && cleaned && publisherDetached && (outcome == ShutdownOutcome.NotStarted || lifecycle.StopConfirmed);
+        if (restore)
+        {
+            lock (gate) networkStatus = "Restoring upstream Wi-Fi";
+            Notify();
+            try
+            {
+                using var restoreDeadline = new CancellationTokenSource(timeout);
+                var result = await upstream!.RestoreAsync(restoreDeadline.Token).WaitAsync(timeout).ConfigureAwait(false);
+                lock (gate) networkStatus = result switch
+                {
+                    UpstreamRestoration.Restored => "Upstream Wi-Fi restored",
+                    UpstreamRestoration.UserChangedNetwork => "A different connection was preserved",
+                    _ => "Upstream restoration failed; reconnect manually"
+                };
+                if (result == UpstreamRestoration.Failed) outcome = ShutdownOutcome.RecoveryRequired;
+            }
+            catch { lock (gate) networkStatus = "Upstream restoration uncertain; reconnect manually"; outcome = ShutdownOutcome.RecoveryRequired; }
+        }
+        lock (gate) if (preparationUncertain || (upstreamOwned && !restore)) outcome = ShutdownOutcome.RecoveryRequired;
         lock (gate)
         {
             password = null;
@@ -115,6 +221,7 @@ public sealed class SessionEngine
             activeClient = null;
             state = outcome == ShutdownOutcome.RecoveryRequired ? SessionState.RecoveryRequired : SessionState.Normal;
         }
+        if (cancellationCompleted && preparationCompleted) preparationCancellation?.Dispose();
         Notify();
         return (SessionShutdown)outcome;
     }

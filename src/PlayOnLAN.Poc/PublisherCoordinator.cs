@@ -15,6 +15,7 @@ internal sealed class PublisherCoordinator
     private PublisherPhase phase;
     private bool failed;
     private bool stopInvoked;
+    private bool stopConfirmed;
     private string failureReason = "Publisher failed or cleanup could not be confirmed.";
     private readonly Action? beforeFailure;
 
@@ -23,6 +24,7 @@ internal sealed class PublisherCoordinator
     public PublisherPhase Phase { get { lock (sync) return phase; } }
     public string FailureReason { get { lock (sync) return failureReason; } }
     public Task StopRequested => stopRequested.Task;
+    public bool StopConfirmed { get { lock (sync) return stopConfirmed; } }
 
     public bool TryStart(Func<Task> start)
     {
@@ -135,6 +137,7 @@ internal sealed class PublisherCoordinator
             await operation.ConfigureAwait(false);
             if (!await CompletesWithinAsync(stopped.Task, timeout).ConfigureAwait(false))
                 return Finish(ShutdownOutcome.RecoveryRequired, "Publisher stop confirmation timed out.");
+            lock (sync) stopConfirmed = true;
             return Finish(uncertain ? ShutdownOutcome.RecoveryRequired : ShutdownOutcome.Confirmed,
                 uncertain ? "Client cleanup or publisher startup remains uncertain." : null);
         }

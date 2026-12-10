@@ -2,6 +2,84 @@ using PlayOnLAN.Poc;
 
 int passed = 0;
 int failed = 0;
+await Run("dedicated session cannot start after shutdown", async () =>
+{
+    var platform = new TestPlatform();
+    var upstream = new TestUpstream();
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.NotStarted);
+    try { await engine.StartDedicatedAsync("Test", "12345678", upstream); throw new Exception("Start after shutdown succeeded"); }
+    catch (InvalidOperationException) { }
+    Check(upstream.Disconnects == 0 && !platform.Started.Task.IsCompleted);
+});
+await Run("dedicated session restores an owned upstream disconnection", async () =>
+{
+    var platform = new TestPlatform();
+    var upstream = new TestUpstream();
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    await engine.StartDedicatedAsync("Test", "12345678", upstream);
+    await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.Confirmed);
+    Check(upstream.Disconnects == 1 && upstream.Restores == 1 && engine.NetworkStatus == "Upstream Wi-Fi restored");
+});
+await Run("dedicated session already offline never restores", async () =>
+{
+    var platform = new TestPlatform();
+    var upstream = new TestUpstream { Preparation = PlayOnLAN.Core.UpstreamPreparation.AlreadyOffline };
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    await engine.StartDedicatedAsync("Test", "12345678", upstream);
+    await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.Confirmed && upstream.Restores == 0);
+});
+await Run("dedicated failed disconnection never starts publisher", async () =>
+{
+    var platform = new TestPlatform();
+    var upstream = new TestUpstream { Preparation = PlayOnLAN.Core.UpstreamPreparation.Failed };
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    await engine.StartDedicatedAsync("Test", "12345678", upstream);
+    await WaitUntil(() => engine.State == PlayOnLAN.Core.SessionState.Normal);
+    Check(!platform.Started.Task.IsCompleted && upstream.Restores == 0);
+});
+await Run("dedicated stop during preparation rolls back before returning", async () =>
+{
+    var platform = new TestPlatform();
+    var pending = new TaskCompletionSource<PlayOnLAN.Core.UpstreamPreparation>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var upstream = new TestUpstream { Pending = pending };
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    Task start = engine.StartDedicatedAsync("Test", "12345678", upstream);
+    await upstream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    Task<PlayOnLAN.Core.SessionShutdown> stop = engine.StopAsync();
+    pending.SetResult(PlayOnLAN.Core.UpstreamPreparation.Disconnected);
+    await start;
+    Check(await stop == PlayOnLAN.Core.SessionShutdown.NotStarted && upstream.Restores == 1 && !platform.Started.Task.IsCompleted);
+});
+await Run("dedicated restoration failure requires recovery", async () =>
+{
+    var platform = new TestPlatform();
+    var upstream = new TestUpstream { Restoration = PlayOnLAN.Core.UpstreamRestoration.Failed };
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    await engine.StartDedicatedAsync("Test", "12345678", upstream);
+    await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.RecoveryRequired && engine.State == PlayOnLAN.Core.SessionState.RecoveryRequired);
+});
+await Run("dedicated publisher startup failure restores after confirmed stop", async () =>
+{
+    var platform = new TestPlatform { FailStart = true };
+    var upstream = new TestUpstream();
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    await engine.StartDedicatedAsync("Test", "12345678", upstream);
+    await WaitUntil(() => engine.State == PlayOnLAN.Core.SessionState.RecoveryRequired);
+    Check(upstream.Restores == 1 && platform.Stops == 1);
+});
+await Run("dedicated restoration respects a different connection", async () =>
+{
+    var platform = new TestPlatform();
+    var upstream = new TestUpstream { Restoration = PlayOnLAN.Core.UpstreamRestoration.UserChangedNetwork };
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    await engine.StartDedicatedAsync("Test", "12345678", upstream);
+    await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.Confirmed && engine.NetworkStatus == "A different connection was preserved");
+});
 await Run("simulated coordinator starts and stops", async () =>
 {
     var coordinator = new PlayOnLAN.Core.SessionEngine(new PlayOnLAN.Core.SimulatedSessionPlatform());
@@ -617,6 +695,27 @@ sealed class Resource : IDisposable
     public int Disposals => Volatile.Read(ref disposals);
     public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public void Dispose() { Interlocked.Increment(ref disposals); Released.TrySetResult(); }
+}
+
+sealed class TestUpstream : PlayOnLAN.Core.IUpstreamControl
+{
+    public PlayOnLAN.Core.UpstreamPreparation Preparation = PlayOnLAN.Core.UpstreamPreparation.Disconnected;
+    public PlayOnLAN.Core.UpstreamRestoration Restoration = PlayOnLAN.Core.UpstreamRestoration.Restored;
+    public TaskCompletionSource<PlayOnLAN.Core.UpstreamPreparation>? Pending;
+    public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public int Disconnects;
+    public int Restores;
+    public Task<PlayOnLAN.Core.UpstreamPreparation> DisconnectAsync(CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref Disconnects);
+        Entered.TrySetResult();
+        return Pending?.Task ?? Task.FromResult(Preparation);
+    }
+    public Task<PlayOnLAN.Core.UpstreamRestoration> RestoreAsync(CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref Restores);
+        return Task.FromResult(Restoration);
+    }
 }
 
 sealed class BlockingResource : IDisposable
