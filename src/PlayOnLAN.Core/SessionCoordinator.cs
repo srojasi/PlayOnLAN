@@ -138,7 +138,7 @@ public sealed class SessionEngine
                 {
                     UpstreamPreparation.AlreadyOffline => "Already offline",
                     UpstreamPreparation.Disconnected => "Upstream disconnected by PlayOnLAN",
-                    UpstreamPreparation.Failed => "Could not disconnect upstream Wi-Fi",
+                    UpstreamPreparation.Failed => "Upstream Wi-Fi requires manual preparation",
                     _ => "Upstream transition uncertain; manual recovery required"
                 };
                 if (result is UpstreamPreparation.AlreadyOffline or UpstreamPreparation.Disconnected && shutdown is null && !cancellationToken.IsCancellationRequested)

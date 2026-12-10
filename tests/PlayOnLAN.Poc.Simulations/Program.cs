@@ -2,6 +2,58 @@ using PlayOnLAN.Poc;
 
 int passed = 0;
 int failed = 0;
+await Run("denied optional SSID observations remain unavailable", () =>
+{
+    Check(PlayOnLAN.Core.UpstreamInterpretation.ReadOptionalSsid(() => throw new UnauthorizedAccessException()) is null);
+    Check(PlayOnLAN.Core.UpstreamInterpretation.ReadOptionalSsid(() => throw new System.Runtime.InteropServices.COMException("", unchecked((int)0x80070005))) is null);
+    Check(PlayOnLAN.Core.UpstreamInterpretation.ReadOptionalSsid(() => "synthetic") == "synthetic");
+    return Task.CompletedTask;
+});
+await Run("SSID display selection requires one connected WLAN on the same adapter", () =>
+{
+    Guid first = Guid.NewGuid(), second = Guid.NewGuid();
+    var wifi = new PlayOnLAN.Core.ConnectionProfileCandidate(first, true, true);
+    var other = new PlayOnLAN.Core.ConnectionProfileCandidate(second, true, true);
+    var offline = new PlayOnLAN.Core.ConnectionProfileCandidate(first, true, false);
+    var wired = new PlayOnLAN.Core.ConnectionProfileCandidate(first, false, true);
+    Check(PlayOnLAN.Core.UpstreamInterpretation.SelectConnectedProfile(first, new[] { other, offline, wired, wifi }) == 3);
+    Check(PlayOnLAN.Core.UpstreamInterpretation.SelectConnectedProfile(first, new[] { wifi, wifi }) is null);
+    Check(PlayOnLAN.Core.UpstreamInterpretation.SelectConnectedProfile(first, new[] { other, offline, wired }) is null);
+    Check(PlayOnLAN.Core.UpstreamInterpretation.SelectConnectedProfile(Guid.Empty, new[] { wifi }) is null);
+    return Task.CompletedTask;
+});
+await Run("privacy-safe interface states never invent a restoration profile", async () =>
+{
+    Guid id = Guid.NewGuid();
+    var connected = PlayOnLAN.Core.UpstreamInterpretation.FromInterfaceState(id, 1);
+    var offline = PlayOnLAN.Core.UpstreamInterpretation.FromInterfaceState(id, 4);
+    var unknown = PlayOnLAN.Core.UpstreamInterpretation.FromInterfaceState(id, 2);
+    Check(connected.Availability == PlayOnLAN.Core.UpstreamAvailability.Connected && connected.Profile is null);
+    Check(offline.Availability == PlayOnLAN.Core.UpstreamAvailability.Offline && offline.Profile is null);
+    Check(unknown.Availability == PlayOnLAN.Core.UpstreamAvailability.Unavailable && unknown.Profile is null);
+    var native = new FakeWlanTransport { Snapshot = connected };
+    var platform = new TestPlatform();
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    await engine.StartDedicatedAsync("Test", "12345678", new PlayOnLAN.Core.VerifiedUpstreamControl(native));
+    await WaitUntil(() => engine.State == PlayOnLAN.Core.SessionState.Normal);
+    Check(native.DisconnectCalls == 0 && native.ConnectCalls == 0 && !platform.Started.Task.IsCompleted);
+    Check(engine.NetworkStatus == "Upstream Wi-Fi requires manual preparation");
+});
+await Run("privacy-safe unavailable and ambiguous WLAN states cannot disconnect", async () =>
+{
+    var first = PlayOnLAN.Core.UpstreamInterpretation.FromInterfaceState(Guid.NewGuid(), 1);
+    var second = PlayOnLAN.Core.UpstreamInterpretation.FromInterfaceState(Guid.NewGuid(), 4);
+    Check(PlayOnLAN.Core.UpstreamInterpretation.SelectPhysical(new[] { first, second }) is null);
+    Check(PlayOnLAN.Core.UpstreamInterpretation.SelectPhysical(new[] { first, first }) is null);
+    foreach (var snapshot in new PlayOnLAN.Core.WlanSnapshot?[] { null, first with { Availability = PlayOnLAN.Core.UpstreamAvailability.Unavailable }, first })
+    {
+        var native = new FakeWlanTransport { Snapshot = snapshot };
+        var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native);
+        Check(await control.DisconnectAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamPreparation.Failed);
+        Check(native.DisconnectCalls == 0 && native.ConnectCalls == 0);
+        await control.CloseAsync();
+    }
+});
 await Run("disconnect notifications must identify the original profile", async () =>
 {
     foreach (string? profile in new string?[] { null, "different" })

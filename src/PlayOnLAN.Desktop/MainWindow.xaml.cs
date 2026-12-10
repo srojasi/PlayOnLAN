@@ -66,8 +66,8 @@ public partial class MainWindow : Window
                     {
                         Interlocked.Exchange(ref displayPending, 0);
                         if (!ReferenceEquals(session, current)) return;
+                        if (current.State == SessionState.Normal) { _ = StopSessionAsync(); return; }
                         Display();
-                        if (current.State == SessionState.Normal) _ = StopSessionAsync();
                     });
                 };
                 current.Changed += sessionChanged;
@@ -158,7 +158,7 @@ public partial class MainWindow : Window
             var result = await Task.Run(captureUpstream);
             UpstreamStatusLabel.Text = result.Availability switch
             {
-                UpstreamAvailability.Connected => $"Upstream Wi-Fi profile (last refresh): {result.Profile}",
+                UpstreamAvailability.Connected => result.Ssid is null ? "Upstream Wi-Fi (last refresh): connected; SSID unavailable" : $"Upstream Wi-Fi SSID (last refresh): {result.Ssid}",
                 UpstreamAvailability.Offline => "Upstream Wi-Fi (last refresh): offline",
                 _ => "Upstream Wi-Fi (last refresh): unavailable or ambiguous"
             };
@@ -234,6 +234,11 @@ public partial class MainWindow : Window
         var presentation = SessionPresentation.From(state, session.PublisherStatus, session.PublisherError, session.LocalEndpoints);
         StateLabel.Text = $"{presentation.State}{(simulated ? " (simulated)" : "")}";
         StateDescription.Text = presentation.Description;
+        if (state == SessionState.Stopping && session.NetworkStatus == "Upstream Wi-Fi requires manual preparation")
+        {
+            StateLabel.Text = "Dedicated Gaming not started";
+            StateDescription.Text = "Disconnect Wi-Fi manually in Windows and retry, or select Keep Internet Connection. PlayOnLAN did not change Wi-Fi.";
+        }
         LinkLabel.Text = presentation.Link;
         NetworkStatus.Text = presentation.Network;
         HostIp.Text = presentation.HostIp;
@@ -258,8 +263,8 @@ public partial class MainWindow : Window
         RealMode.IsEnabled = true;
         SetEditingEnabled(true);
         StateLabel.Text = "Normal mode";
-        StateDescription.Text = current.NetworkStatus == "Could not disconnect upstream Wi-Fi"
-            ? "Could not safely prepare Wi-Fi. Check Windows Wi-Fi settings or use Keep Internet Connection."
+        StateDescription.Text = current.NetworkStatus == "Upstream Wi-Fi requires manual preparation"
+            ? "Disconnect Wi-Fi manually in Windows and retry, or select Keep Internet Connection. PlayOnLAN did not change Wi-Fi."
             : "Session stopped.";
         LinkLabel.Text = "Disconnected";
         NetworkStatus.Text = "Not running";
