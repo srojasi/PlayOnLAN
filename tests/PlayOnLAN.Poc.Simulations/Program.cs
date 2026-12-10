@@ -2,6 +2,40 @@ using PlayOnLAN.Poc;
 
 int passed = 0;
 int failed = 0;
+await Run("stop during native control creation waits for safe cleanup", async () =>
+{
+    using var release = new ManualResetEventSlim();
+    var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var upstream = new LateUpstream();
+    var deferred = new PlayOnLAN.Core.DeferredUpstreamControl(() => { entered.TrySetResult(); release.Wait(TimeSpan.FromSeconds(2)); return upstream; });
+    var platform = new TestPlatform();
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    Task preparation = engine.StartDedicatedAsync("Test", "12345678", deferred);
+    await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    Task<PlayOnLAN.Core.SessionShutdown> stop = engine.StopAsync();
+    Check(!stop.IsCompleted);
+    release.Set();
+    await preparation;
+    Check(await stop == PlayOnLAN.Core.SessionShutdown.NotStarted);
+    Check(upstream.Closed && upstream.DisconnectCalls == 0 && !platform.Started.Task.IsCompleted);
+});
+await Run("timed out control creation is closed if it returns late", async () =>
+{
+    using var release = new ManualResetEventSlim();
+    var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var upstream = new LateUpstream();
+    var deferred = new PlayOnLAN.Core.DeferredUpstreamControl(() => { entered.TrySetResult(); release.Wait(TimeSpan.FromSeconds(2)); return upstream; });
+    var platform = new TestPlatform();
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromMilliseconds(80));
+    Task preparation = engine.StartDedicatedAsync("Test", "12345678", deferred);
+    await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    await preparation;
+    await WaitUntil(() => engine.State == PlayOnLAN.Core.SessionState.RecoveryRequired);
+    Check(!upstream.Closed && !platform.Started.Task.IsCompleted);
+    release.Set();
+    await WaitUntil(() => upstream.Closed);
+    Check(upstream.DisconnectCalls == 0);
+});
 await Run("multiple offline WLAN adapters need no adapter selection or network changes", async () =>
 {
     var first = new PlayOnLAN.Core.WlanSnapshot(Guid.NewGuid(), PlayOnLAN.Core.UpstreamAvailability.Offline, null);
@@ -1060,9 +1094,11 @@ sealed class LateUpstream : PlayOnLAN.Core.IUpstreamControl
     public bool DelayPrepare, DelayRestore;
     public volatile bool Closed;
     public int LateChanges;
+    public int DisconnectCalls;
     public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public async Task<PlayOnLAN.Core.UpstreamPreparation> DisconnectAsync(CancellationToken cancellationToken)
     {
+        Interlocked.Increment(ref DisconnectCalls);
         if (DelayPrepare)
         {
             await Release.Task;

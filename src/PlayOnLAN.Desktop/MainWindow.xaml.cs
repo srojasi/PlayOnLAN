@@ -73,13 +73,8 @@ public partial class MainWindow : Window
                 ModeLabel.Text = simulated ? "SIMULATION - NO NETWORK CHANGES" : "REAL WI-FI DIRECT SESSION";
                 if (ConnectionPolicy.SelectedIndex == 1)
                 {
-                    PreparationStatus.Text = "Network preparation: opening WLAN notifications";
-                    var control = await Task.Run(() => createUpstreamControl(simulated));
-                    if (closing || session != current || current.State != SessionState.Normal)
-                    {
-                        await control.CloseAsync();
-                        return;
-                    }
+                    bool simulationForSession = simulated;
+                    var control = new DeferredUpstreamControl(() => createUpstreamControl(simulationForSession));
                     Task preparation = current.StartDedicatedAsync(networkName, password, control);
                     Display();
                     ActionButton.IsEnabled = true;

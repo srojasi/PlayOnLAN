@@ -130,8 +130,14 @@ static int Main(string[] args)
         bool dispatcherDrained = false;
         window.Dispatcher.BeginInvoke(() => dispatcherDrained = true);
         WaitUntil(() => dispatcherDrained);
+        Check(!policy.IsEnabled && action.IsEnabled);
+        Click(action);
         Check(!policy.IsEnabled && !action.IsEnabled);
         factoryContinue.Set();
+        WaitUntil(() => action.IsEnabled && policy.IsEnabled && network.Text == "Not running");
+        Check(dedicated is not null && !dedicated.Entered && dedicated.Closed);
+        blockFactory = false;
+        Click(action);
         WaitUntil(() => network.Text == "Active");
         window.Close();
         WaitUntil(() => windowClosed);
@@ -184,10 +190,12 @@ sealed class DesktopUpstream : PlayOnLAN.Core.IUpstreamControl
 {
     private readonly TaskCompletionSource<PlayOnLAN.Core.UpstreamPreparation> pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public volatile bool Entered;
+    public volatile bool Closed;
     public int Restores;
     public PlayOnLAN.Core.UpstreamRestoration Restoration = PlayOnLAN.Core.UpstreamRestoration.Restored;
     public Task<PlayOnLAN.Core.UpstreamPreparation> DisconnectAsync(CancellationToken cancellationToken) { Entered = true; return pending.Task; }
     public Task<PlayOnLAN.Core.UpstreamRestoration> RestoreAsync(CancellationToken cancellationToken) { Restores++; return Task.FromResult(Restoration); }
+    public Task CloseAsync() { Closed = true; return Task.CompletedTask; }
     public void Complete(PlayOnLAN.Core.UpstreamPreparation result = PlayOnLAN.Core.UpstreamPreparation.AlreadyOffline) => pending.TrySetResult(result);
 }
 static int RunMemoryProbe()

@@ -50,12 +50,22 @@ public sealed class NativeWlanTransitionTransport : IWlanTransitionTransport
         callback = OnNotification;
         uint error = WlanOpenHandle(2, IntPtr.Zero, out _, out handle);
         if (error != 0) throw new Win32Exception((int)error);
-        error = WlanRegisterNotification(handle, 8, false, callback, IntPtr.Zero, IntPtr.Zero, out _);
-        if (error != 0)
+        try
         {
-            WlanCloseHandle(handle, IntPtr.Zero);
-            handle = IntPtr.Zero;
-            throw new Win32Exception((int)error);
+            error = WlanRegisterNotification(handle, 8, false, callback, IntPtr.Zero, IntPtr.Zero, out _);
+            if (error != 0) throw new Win32Exception((int)error);
+        }
+        catch
+        {
+            uint close = uint.MaxValue;
+            try { close = WlanCloseHandle(handle, IntPtr.Zero); }
+            finally
+            {
+                if (close != 0) FailedCleanup.Add(this);
+                else handle = IntPtr.Zero;
+                GC.KeepAlive(callback);
+            }
+            throw;
         }
     }
     private void OnNotification(ref NotificationData data, IntPtr context)

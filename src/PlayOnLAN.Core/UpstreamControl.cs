@@ -32,3 +32,34 @@ public sealed class SimulatedUpstreamControl : IUpstreamControl
     public Task<UpstreamPreparation> DisconnectAsync(CancellationToken cancellationToken) => Task.FromResult(UpstreamPreparation.AlreadyOffline);
     public Task<UpstreamRestoration> RestoreAsync(CancellationToken cancellationToken) => Task.FromResult(UpstreamRestoration.Failed);
 }
+
+// Creating a native control can itself block. The session engine owns the
+// enclosing operation and waits for late creation before closing its handle.
+public sealed class DeferredUpstreamControl : IUpstreamControl
+{
+    private readonly Lazy<Task<IUpstreamControl>> creation;
+    public DeferredUpstreamControl(Func<IUpstreamControl> factory) =>
+        creation = new Lazy<Task<IUpstreamControl>>(() => Task.Run(factory), LazyThreadSafetyMode.ExecutionAndPublication);
+
+    public async Task<UpstreamPreparation> DisconnectAsync(CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested) return UpstreamPreparation.Failed;
+        var control = await creation.Value.ConfigureAwait(false);
+        if (cancellationToken.IsCancellationRequested) return UpstreamPreparation.Failed;
+        return await control.DisconnectAsync(cancellationToken).ConfigureAwait(false);
+    }
+    public async Task<UpstreamRestoration> RestoreAsync(CancellationToken cancellationToken)
+    {
+        if (!creation.IsValueCreated) return UpstreamRestoration.Failed;
+        var control = await creation.Value.ConfigureAwait(false);
+        return await control.RestoreAsync(cancellationToken).ConfigureAwait(false);
+    }
+    public async Task CloseAsync()
+    {
+        if (!creation.IsValueCreated) return;
+        IUpstreamControl control;
+        try { control = await creation.Value.ConfigureAwait(false); }
+        catch { return; } // No control was returned; construction owns its cleanup.
+        await control.CloseAsync().ConfigureAwait(false);
+    }
+}
