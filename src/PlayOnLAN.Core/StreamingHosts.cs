@@ -6,6 +6,10 @@ public sealed record HostEvidence(HostKind Kind, string ExpectedExecutable, bool
 public sealed record HostStatus(HostKind Kind, HostPresence Presence, string? Version);
 public static class StreamingHostInterpretation
 {
+    // A process name alone is not enough to identify a Sunshine-compatible fork.
+    public static bool HasUnmatchedProcess(IReadOnlyList<string?> runningPaths, IReadOnlyList<string> expectedPaths) =>
+        runningPaths.Any(path => path is not null && !expectedPaths.Any(expected => string.Equals(path, expected, StringComparison.OrdinalIgnoreCase)));
+
     public static HostStatus Interpret(HostEvidence evidence)
     {
         bool running = evidence.RunningPaths.Any(path => path is not null && string.Equals(path, evidence.ExpectedExecutable, StringComparison.OrdinalIgnoreCase));

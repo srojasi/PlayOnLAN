@@ -46,7 +46,7 @@ static int Main(string[] args)
         using var factoryEntered = new ManualResetEventSlim();
         using var factoryContinue = new ManualResetEventSlim();
         var window = new MainWindow((_, _) => throw new System.IO.IOException("private diagnostic failure"), () => new PlayOnLAN.Windows.StreamingHostSnapshot(
-            new[] { new PlayOnLAN.Core.HostStatus(PlayOnLAN.Core.HostKind.Apollo, PlayOnLAN.Core.HostPresence.Running, "test-version") }, "Unknown"),
+            new[] { new PlayOnLAN.Core.HostStatus(PlayOnLAN.Core.HostKind.Apollo, PlayOnLAN.Core.HostPresence.Running, "test-version") }, "Unknown", true),
             () => new PlayOnLAN.Core.UpstreamObservation(PlayOnLAN.Core.UpstreamAvailability.Connected, "Synthetic profile"),
             isSimulation => { Check(isSimulation); if (blockFactory) { factoryEntered.Set(); if (!factoryContinue.Wait(TimeSpan.FromSeconds(3))) throw new TimeoutException(); } dedicated = new DesktopUpstream(); if (!delayDedicated) dedicated.Complete(preparationResult); return dedicated; });
         var mode = Find<CheckBox>(window, "RealMode");
@@ -66,6 +66,7 @@ static int Main(string[] args)
         Click(hostRefresh);
         WaitUntil(() => hostRefresh.IsEnabled && hostStatus.Text.Contains("Apollo location: running", StringComparison.Ordinal));
         Check(hostStatus.Text.Contains("readiness and streaming: unknown", StringComparison.Ordinal));
+        Check(hostStatus.Text.Contains("outside those locations", StringComparison.Ordinal));
         var upstreamRefresh = Find<Button>(window, "UpstreamRefresh");
         var upstreamStatus = Find<TextBlock>(window, "UpstreamStatusLabel");
         Click(upstreamRefresh);

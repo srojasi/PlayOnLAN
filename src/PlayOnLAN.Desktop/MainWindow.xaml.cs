@@ -170,7 +170,7 @@ public partial class MainWindow : Window
         try
         {
             var result = await Task.Run(captureHosts);
-            HostStatusLabel.Text = string.Join("; ", result.Hosts.Select(host => $"{host.Kind} location: {HostLabel(host.Presence)}{(host.Version is null ? "" : " (" + host.Version + ")")}")) + $"; compatible service: {result.SharedServiceState}. Executable identity, readiness and streaming: unknown.";
+            HostStatusLabel.Text = string.Join("; ", result.Hosts.Select(host => $"{host.Kind} location: {HostLabel(host.Presence)}{(host.Version is null ? "" : " (" + host.Version + ")")}")) + $"; compatible service: {result.SharedServiceState}." + (result.OtherNamedProcessRunning ? " Another process named Apollo or Sunshine is running outside those locations." : "") + " Executable identity, readiness and streaming: unknown.";
         }
         catch { HostStatusLabel.Text = "Streaming host information unavailable. Readiness and streaming: unknown."; }
         finally { HostRefresh.IsEnabled = true; }

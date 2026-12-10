@@ -4,7 +4,7 @@ using PlayOnLAN.Core;
 
 namespace PlayOnLAN.Windows;
 
-public sealed record StreamingHostSnapshot(IReadOnlyList<HostStatus> Hosts, string SharedServiceState);
+public sealed record StreamingHostSnapshot(IReadOnlyList<HostStatus> Hosts, string SharedServiceState, bool OtherNamedProcessRunning = false);
 
 public sealed class StreamingHostDiscovery
 {
@@ -25,16 +25,20 @@ public sealed class StreamingHostDiscovery
             }
         }
         string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if (string.IsNullOrWhiteSpace(programFiles) || !Path.IsPathFullyQualified(programFiles))
+            return new(new[] { new HostStatus(HostKind.Apollo, HostPresence.IdentityUnavailable, null), new HostStatus(HostKind.Sunshine, HostPresence.IdentityUnavailable, null) }, ReadSharedService());
         var hosts = new List<HostStatus>();
+        var expectedPaths = new List<string>();
         foreach (var item in new[] { (HostKind.Apollo, "Apollo"), (HostKind.Sunshine, "Sunshine") })
         {
             string path = Path.Combine(programFiles, item.Item2, "Sunshine.exe");
+            expectedPaths.Add(path);
             bool exists = File.Exists(path);
             string? version = null;
             if (exists) { try { version = FileVersionInfo.GetVersionInfo(path).FileVersion; } catch { } }
             hosts.Add(StreamingHostInterpretation.Interpret(new(item.Item1, path, exists, version, paths)));
         }
-        return new(hosts, ReadSharedService());
+        return new(hosts, ReadSharedService(), StreamingHostInterpretation.HasUnmatchedProcess(paths, expectedPaths));
     }
 #pragma warning disable SYSLIB1054
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr OpenSCManager(string? machine, string? database, uint access);

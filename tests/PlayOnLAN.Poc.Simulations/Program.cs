@@ -2,6 +2,13 @@ using PlayOnLAN.Poc;
 
 int passed = 0;
 int failed = 0;
+await Run("nonstandard host process location remains an unidentified observation", () =>
+{
+    var expected = new[] { @"C:\Program Files\Apollo\Sunshine.exe", @"C:\Program Files\Sunshine\Sunshine.exe" };
+    Check(!PlayOnLAN.Core.StreamingHostInterpretation.HasUnmatchedProcess(new string?[] { expected[0].ToUpperInvariant(), null }, expected));
+    Check(PlayOnLAN.Core.StreamingHostInterpretation.HasUnmatchedProcess(new string?[] { expected[0], @"D:\Portable\sunshine.exe" }, expected));
+    return Task.CompletedTask;
+});
 await Run("rejected disconnect with changed association requires recovery", async () =>
 {
     var native = new FakeWlanTransport { RejectDisconnect = true };
