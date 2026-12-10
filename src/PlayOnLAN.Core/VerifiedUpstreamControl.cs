@@ -138,9 +138,9 @@ public sealed class VerifiedUpstreamControl : IUpstreamControl
                 // A different connection after our request does not prove Windows
                 // has finished that request. Do not report confirmed restoration.
                 if (observed.Availability == UpstreamAvailability.Connected && !string.Equals(observed.Profile, originalProfile, StringComparison.Ordinal)) return UpstreamRestoration.Failed;
+                if (next.Failures > after.Failures) return UpstreamRestoration.Failed;
                 bool completedAfterLastStart = next.Completions > after.Completions && next.LastCompletionVersion > next.LastStartVersion && next.Completions - after.Completions >= next.Starts - after.Starts;
                 if (observed.Availability == UpstreamAvailability.Connected && completedAfterLastStart) return UpstreamRestoration.Restored;
-                if (next.Failures > after.Failures) return UpstreamRestoration.Failed;
                 await current.Signal.WaitAsync(timer.Token).ConfigureAwait(false);
             }
         }

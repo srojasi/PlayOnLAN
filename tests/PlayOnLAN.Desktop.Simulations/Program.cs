@@ -32,6 +32,18 @@ static int Main(string[] args)
             Check(System.Runtime.InteropServices.Marshal.SizeOf(parameters) == 40);
             Check(System.Runtime.InteropServices.Marshal.OffsetOf(parameters, "Profile").ToInt32() == 8);
             Check(System.Runtime.InteropServices.Marshal.OffsetOf(row, "Flags").ToInt32() == 1152);
+            var classify = transportType.GetMethod("ClassifyNotification", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            IntPtr payload = System.Runtime.InteropServices.Marshal.AllocHGlobal(564);
+            try
+            {
+                System.Runtime.InteropServices.Marshal.WriteInt32(payload, 560, 0);
+                Check((PlayOnLAN.Core.WlanEventKind)classify.Invoke(null, new object[] { 10u, payload, 564u })! == PlayOnLAN.Core.WlanEventKind.ConnectionCompleted);
+                System.Runtime.InteropServices.Marshal.WriteInt32(payload, 560, 1);
+                Check((PlayOnLAN.Core.WlanEventKind)classify.Invoke(null, new object[] { 10u, payload, 564u })! == PlayOnLAN.Core.WlanEventKind.ConnectionFailed);
+                Check((PlayOnLAN.Core.WlanEventKind)classify.Invoke(null, new object[] { 10u, payload, 563u })! == PlayOnLAN.Core.WlanEventKind.ConnectionFailed);
+                Check((PlayOnLAN.Core.WlanEventKind)classify.Invoke(null, new object[] { 11u, IntPtr.Zero, 0u })! == PlayOnLAN.Core.WlanEventKind.ConnectionAttemptFailed);
+            }
+            finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(payload); }
         }
         // No window is shown and RealMode is left unchecked throughout.
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));

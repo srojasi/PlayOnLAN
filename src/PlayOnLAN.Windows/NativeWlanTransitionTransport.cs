@@ -73,17 +73,26 @@ public sealed class NativeWlanTransitionTransport : IWlanTransitionTransport
         if (data.Source != 8) return;
         // Ignore scan chatter; connection, interface and profile changes affect ownership.
         if (data.Code is not (9 or 10 or 11 or 13 or 14 or 15 or 16 or 20 or 21)) return;
-        var kind = data.Code switch
+        WlanEventKind kind;
+        try { kind = ClassifyNotification(data.Code, data.Data, data.DataSize); }
+        catch { kind = WlanEventKind.ConnectionFailed; }
+        try { Changed?.Invoke(data.InterfaceId, kind); } catch { }
+    }
+    private static WlanEventKind ClassifyNotification(uint code, IntPtr data, uint dataSize)
+    {
+        return code switch
         {
             9 => WlanEventKind.ConnectionStarted,
-            10 => WlanEventKind.ConnectionCompleted,
-            11 => WlanEventKind.ConnectionFailed,
+            // WLAN_CONNECTION_NOTIFICATION_DATA.wlanReasonCode is at offset 560.
+            // A missing payload cannot establish a successful connection.
+            10 => data != IntPtr.Zero && dataSize >= 564 && Marshal.ReadInt32(data, 560) == 0 ? WlanEventKind.ConnectionCompleted : WlanEventKind.ConnectionFailed,
+            // One connection can contain several failed attempts before completion.
+            11 => WlanEventKind.ConnectionAttemptFailed,
             14 => WlanEventKind.InterfaceRemoved,
             15 or 16 => WlanEventKind.ProfileChanged,
             21 => WlanEventKind.Disconnected,
             _ => WlanEventKind.Other
         };
-        try { Changed?.Invoke(data.InterfaceId, kind); } catch { }
     }
     public WlanSnapshot? Capture()
     {
