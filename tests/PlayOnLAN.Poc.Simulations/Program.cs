@@ -2,6 +2,218 @@ using PlayOnLAN.Poc;
 
 int passed = 0;
 int failed = 0;
+await Run("native disconnect rejection cannot start AP or trigger restoration", async () =>
+{
+    var native = new FakeWlanTransport { RejectDisconnect = true };
+    var platform = new TestPlatform();
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    await engine.StartDedicatedAsync("Test", "12345678", new PlayOnLAN.Core.VerifiedUpstreamControl(native));
+    await WaitUntil(() => engine.State == PlayOnLAN.Core.SessionState.Normal);
+    Check(!platform.Started.Task.IsCompleted && native.DisconnectCalls == 1 && native.ConnectCalls == 0 && native.Closed);
+});
+await Run("native connect rejection is reported as restoration failure", async () =>
+{
+    var native = new FakeWlanTransport { RejectConnect = true };
+    var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native);
+    native.AfterDisconnect = () => { native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null }; native.Emit(PlayOnLAN.Core.WlanEventKind.Disconnected); };
+    Check(await control.DisconnectAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamPreparation.Disconnected);
+    Check(await control.RestoreAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamRestoration.Failed && native.ConnectCalls == 1);
+    await control.CloseAsync();
+});
+await Run("cancelled startup observes accepted disconnect and rolls it back", async () =>
+{
+    var native = new FakeWlanTransport();
+    var platform = new TestPlatform();
+    var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native, TimeSpan.FromSeconds(1));
+    native.AfterConnect = () =>
+    {
+        native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionStarted);
+        native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Connected, Profile = "original" };
+        native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionCompleted);
+    };
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(2));
+    Task preparation = engine.StartDedicatedAsync("Test", "12345678", control);
+    await WaitUntil(() => native.DisconnectCalls == 1);
+    Task<PlayOnLAN.Core.SessionShutdown> stop = engine.StopAsync();
+    native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null };
+    native.Emit(PlayOnLAN.Core.WlanEventKind.Disconnected);
+    await preparation;
+    Check(await stop == PlayOnLAN.Core.SessionShutdown.NotStarted);
+    Check(!platform.Started.Task.IsCompleted && native.ConnectCalls == 1 && native.Closed);
+});
+await Run("dedicated active client is released before upstream restore", async () =>
+{
+    var native = new FakeWlanTransport();
+    var platform = new TestPlatform();
+    var client = new Resource();
+    var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native, TimeSpan.FromSeconds(1));
+    native.AfterDisconnect = () => { native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null }; native.Emit(PlayOnLAN.Core.WlanEventKind.Disconnected); };
+    native.AfterConnect = () =>
+    {
+        Check(client.Disposals == 1 && platform.Stops == 1);
+        native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionStarted);
+        native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Connected, Profile = "original" };
+        native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionCompleted);
+    };
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    await engine.StartDedicatedAsync("Test", "12345678", control);
+    await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    platform.Connect(() => Task.FromResult<PlayOnLAN.Core.SessionClient?>(new(client, new[] { "192.0.2.1" })));
+    await WaitUntil(() => engine.State == PlayOnLAN.Core.SessionState.ClientConnected);
+    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.Confirmed && client.Disposals == 1);
+});
+await Run("timed out restoration cancels queued work before deferred close", async () =>
+{
+    var platform = new TestPlatform();
+    var upstream = new LateUpstream { DelayRestore = true };
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromMilliseconds(80));
+    await engine.StartDedicatedAsync("Test", "12345678", upstream);
+    await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.RecoveryRequired);
+    Check(!upstream.Closed);
+    upstream.Release.TrySetResult();
+    await WaitUntil(() => upstream.Closed);
+    Check(upstream.LateChanges == 0);
+});
+await Run("timed out preparation cancels queued work before deferred close", async () =>
+{
+    var platform = new TestPlatform();
+    var upstream = new LateUpstream { DelayPrepare = true };
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromMilliseconds(80));
+    await engine.StartDedicatedAsync("Test", "12345678", upstream);
+    await WaitUntil(() => engine.State == PlayOnLAN.Core.SessionState.RecoveryRequired);
+    Check(!upstream.Closed && !platform.Started.Task.IsCompleted);
+    upstream.Release.TrySetResult();
+    await WaitUntil(() => upstream.Closed);
+    Check(upstream.LateChanges == 0);
+});
+await Run("WLAN offline and pre-cancelled preparation issue no native requests", async () =>
+{
+    var native = new FakeWlanTransport();
+    native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null };
+    var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native);
+    Check(await control.DisconnectAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamPreparation.AlreadyOffline);
+    Check(native.DisconnectCalls == 0);
+    await control.CloseAsync();
+    native = new FakeWlanTransport();
+    control = new PlayOnLAN.Core.VerifiedUpstreamControl(native);
+    using var cancelled = new CancellationTokenSource();
+    cancelled.Cancel();
+    Check(await control.DisconnectAsync(cancelled.Token) == PlayOnLAN.Core.UpstreamPreparation.Failed && native.DisconnectCalls == 0);
+    await control.CloseAsync();
+});
+await Run("WLAN restoration without completion notification fails safely", async () =>
+{
+    var native = new FakeWlanTransport();
+    var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native, TimeSpan.FromMilliseconds(80));
+    native.AfterDisconnect = () => { native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null }; native.Emit(PlayOnLAN.Core.WlanEventKind.Disconnected); };
+    native.AfterConnect = () => native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Connected, Profile = "original" };
+    Check(await control.DisconnectAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamPreparation.Disconnected);
+    Check(await control.RestoreAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamRestoration.Failed);
+    await control.CloseAsync();
+});
+await Run("native notification cleanup failure is recovery required", async () =>
+{
+    var native = new FakeWlanTransport { CloseFault = true };
+    native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null };
+    var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native);
+    var platform = new TestPlatform();
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    await engine.StartDedicatedAsync("Test", "12345678", control);
+    await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.RecoveryRequired);
+});
+await Run("shared lifecycle uses verified WLAN transitions and restores after AP stop", async () =>
+{
+    var native = new FakeWlanTransport();
+    var platform = new TestPlatform();
+    var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native, TimeSpan.FromSeconds(1));
+    native.AfterDisconnect = () => { native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null }; native.Emit(PlayOnLAN.Core.WlanEventKind.Disconnected); };
+    native.AfterConnect = () =>
+    {
+        Check(platform.Stops == 1);
+        native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionStarted);
+        native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Connected, Profile = "original" };
+        native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionCompleted);
+    };
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    await engine.StartDedicatedAsync("Test", "12345678", control);
+    await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    Check(native.DisconnectCalls == 1);
+    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.Confirmed);
+    Check(native.ConnectCalls == 1 && native.Closed);
+});
+await Run("WLAN original network auto-reconnection prevents another connect", async () =>
+{
+    var native = new FakeWlanTransport();
+    var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native, TimeSpan.FromSeconds(1));
+    native.AfterDisconnect = () => { native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null }; native.Emit(PlayOnLAN.Core.WlanEventKind.Disconnected); };
+    Check(await control.DisconnectAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamPreparation.Disconnected);
+    native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionStarted);
+    native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Connected, Profile = "original" };
+    native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionCompleted);
+    Check(await control.RestoreAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamRestoration.Restored && native.ConnectCalls == 0);
+    await control.CloseAsync();
+});
+await Run("WLAN adapter loss prevents restore", async () =>
+{
+    var native = new FakeWlanTransport();
+    var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native, TimeSpan.FromSeconds(1));
+    native.AfterDisconnect = () => { native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null }; native.Emit(PlayOnLAN.Core.WlanEventKind.Disconnected); };
+    Check(await control.DisconnectAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamPreparation.Disconnected);
+    native.Emit(PlayOnLAN.Core.WlanEventKind.InterfaceRemoved);
+    native.Snapshot = null;
+    Check(await control.RestoreAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamRestoration.Failed && native.ConnectCalls == 0);
+    await control.CloseAsync();
+});
+await Run("WLAN transition requires notification and observed state", async () =>
+{
+    var native = new FakeWlanTransport();
+    var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native, TimeSpan.FromMilliseconds(80));
+    native.AfterDisconnect = () => native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null };
+    Check(await control.DisconnectAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamPreparation.Uncertain);
+    Check(native.ConnectCalls == 0);
+    await control.CloseAsync();
+});
+await Run("WLAN transition verifies disconnect and restoration notifications", async () =>
+{
+    var native = new FakeWlanTransport();
+    Guid originalInterface = native.Snapshot!.InterfaceId;
+    var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native, TimeSpan.FromSeconds(1));
+    native.AfterDisconnect = () => { native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null }; native.Emit(PlayOnLAN.Core.WlanEventKind.Disconnected); };
+    native.AfterConnect = () => { native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionStarted); native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Connected, Profile = "original" }; native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionCompleted); };
+    Check(await control.DisconnectAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamPreparation.Disconnected);
+    Check(await control.RestoreAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamRestoration.Restored);
+    Check(native.DisconnectCalls == 1 && native.ConnectCalls == 1 && native.DisconnectedInterface == originalInterface && native.ConnectedInterface == originalInterface && native.ConnectedProfile == "original");
+    await control.CloseAsync();
+    Check(native.Closed);
+});
+await Run("WLAN restoration leaves user connection and reconnection attempts alone", async () =>
+{
+    foreach (bool connected in new[] { false, true })
+    {
+        var native = new FakeWlanTransport();
+        var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native, TimeSpan.FromSeconds(1));
+        native.AfterDisconnect = () => { native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null }; native.Emit(PlayOnLAN.Core.WlanEventKind.Disconnected); };
+        Check(await control.DisconnectAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamPreparation.Disconnected);
+        native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionStarted);
+        if (connected) native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Connected, Profile = "different" };
+        Check(await control.RestoreAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamRestoration.UserChangedNetwork);
+        Check(native.ConnectCalls == 0);
+        await control.CloseAsync();
+    }
+});
+await Run("WLAN unavailable or missing adapter never disconnects", async () =>
+{
+    foreach (var snapshot in new PlayOnLAN.Core.WlanSnapshot?[] { null, new(Guid.NewGuid(), PlayOnLAN.Core.UpstreamAvailability.Unavailable, null) })
+    {
+        var native = new FakeWlanTransport { Snapshot = snapshot };
+        var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native);
+        Check(await control.DisconnectAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamPreparation.Failed);
+        Check(native.DisconnectCalls == 0);
+        await control.CloseAsync();
+    }
+});
 await Run("dedicated session cannot start after shutdown", async () =>
 {
     var platform = new TestPlatform();
@@ -78,7 +290,7 @@ await Run("dedicated restoration respects a different connection", async () =>
     var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
     await engine.StartDedicatedAsync("Test", "12345678", upstream);
     await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
-    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.Confirmed && engine.NetworkStatus == "A different connection was preserved");
+    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.Confirmed && engine.NetworkStatus == "A changed connection or connection attempt was left unchanged");
 });
 await Run("simulated coordinator starts and stops", async () =>
 {
@@ -716,6 +928,52 @@ sealed class TestUpstream : PlayOnLAN.Core.IUpstreamControl
         Interlocked.Increment(ref Restores);
         return Task.FromResult(Restoration);
     }
+}
+
+sealed class FakeWlanTransport : PlayOnLAN.Core.IWlanTransitionTransport
+{
+    public event Action<Guid, PlayOnLAN.Core.WlanEventKind>? Changed;
+    public PlayOnLAN.Core.WlanSnapshot? Snapshot = new(Guid.NewGuid(), PlayOnLAN.Core.UpstreamAvailability.Connected, "original");
+    public Action? AfterDisconnect, AfterConnect;
+    public int DisconnectCalls, ConnectCalls;
+    public Guid DisconnectedInterface, ConnectedInterface;
+    public string? ConnectedProfile;
+    public bool Closed;
+    public bool CloseFault;
+    public bool RejectDisconnect, RejectConnect;
+    public PlayOnLAN.Core.WlanSnapshot? Capture() => Snapshot;
+    public bool Disconnect(Guid interfaceId) { DisconnectCalls++; DisconnectedInterface = interfaceId; if (RejectDisconnect) return false; AfterDisconnect?.Invoke(); return true; }
+    public bool Connect(Guid interfaceId, string profile) { ConnectCalls++; ConnectedInterface = interfaceId; ConnectedProfile = profile; if (RejectConnect) return false; AfterConnect?.Invoke(); return true; }
+    public void Emit(PlayOnLAN.Core.WlanEventKind kind) => Changed?.Invoke(Snapshot!.InterfaceId, kind);
+    public Task CloseAsync() { Closed = true; return CloseFault ? Task.FromException(new InvalidOperationException()) : Task.CompletedTask; }
+}
+
+sealed class LateUpstream : PlayOnLAN.Core.IUpstreamControl
+{
+    public bool DelayPrepare, DelayRestore;
+    public volatile bool Closed;
+    public int LateChanges;
+    public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public async Task<PlayOnLAN.Core.UpstreamPreparation> DisconnectAsync(CancellationToken cancellationToken)
+    {
+        if (DelayPrepare)
+        {
+            await Release.Task;
+            if (!cancellationToken.IsCancellationRequested) Interlocked.Increment(ref LateChanges);
+            return PlayOnLAN.Core.UpstreamPreparation.Uncertain;
+        }
+        return PlayOnLAN.Core.UpstreamPreparation.Disconnected;
+    }
+    public async Task<PlayOnLAN.Core.UpstreamRestoration> RestoreAsync(CancellationToken cancellationToken)
+    {
+        if (DelayRestore)
+        {
+            await Release.Task;
+            if (!cancellationToken.IsCancellationRequested) Interlocked.Increment(ref LateChanges);
+        }
+        return PlayOnLAN.Core.UpstreamRestoration.Failed;
+    }
+    public Task CloseAsync() { Closed = true; return Task.CompletedTask; }
 }
 
 sealed class BlockingResource : IDisposable

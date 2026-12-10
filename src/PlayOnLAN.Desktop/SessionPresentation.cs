@@ -10,6 +10,7 @@ internal sealed record SessionPresentation(string State, string Description, str
         string label = state switch
         {
             SessionState.Normal => "Normal mode",
+            SessionState.Preparing => "Preparing network",
             SessionState.Starting => "Starting network",
             SessionState.WaitingForClient => "Waiting for a client",
             SessionState.ClientConnected => "Client connected",
@@ -36,6 +37,7 @@ internal sealed record SessionPresentation(string State, string Description, str
         string network = state switch
         {
             SessionState.Starting => "Starting",
+            SessionState.Preparing => "Preparing",
             SessionState.WaitingForClient or SessionState.ClientConnected when publisher == PublisherStatus.Started => "Active",
             SessionState.ClientConnected => "Starting",
             SessionState.Stopping => "Stopping",

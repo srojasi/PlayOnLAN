@@ -1,0 +1,131 @@
+namespace PlayOnLAN.Core;
+
+// A single owned transition. The transport reports native notifications, while
+// every successful transition also requires a fresh state observation.
+public sealed class VerifiedUpstreamControl : IUpstreamControl
+{
+    private readonly IWlanTransitionTransport transport;
+    private readonly TimeSpan deadline;
+    private readonly object gate = new();
+    private TaskCompletionSource changed = NewSignal();
+    private long version, starts, completions, failures, disconnects, removals;
+    private Guid tracked;
+    private string? originalProfile;
+    private long ownedStarts, ownedRemovals;
+    private bool owned;
+
+    private readonly record struct Marks(long Version, long Starts, long Completions, long Failures, long Disconnects, long Removals, Task Signal);
+    private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public VerifiedUpstreamControl(IWlanTransitionTransport transport, TimeSpan? deadline = null)
+    {
+        this.transport = transport;
+        this.deadline = deadline ?? TimeSpan.FromSeconds(8);
+        transport.Changed += OnChanged;
+    }
+    private void OnChanged(Guid id, WlanEventKind kind)
+    {
+        lock (gate)
+        {
+            version++;
+            if (id == tracked)
+            {
+                if (kind == WlanEventKind.ConnectionStarted) starts++;
+                if (kind == WlanEventKind.ConnectionCompleted) completions++;
+                if (kind == WlanEventKind.ConnectionFailed) failures++;
+                if (kind == WlanEventKind.Disconnected) disconnects++;
+                if (kind == WlanEventKind.InterfaceRemoved) removals++;
+            }
+            var signal = changed;
+            changed = NewSignal();
+            signal.TrySetResult();
+        }
+    }
+    private Marks ReadMarks() { lock (gate) return new(version, starts, completions, failures, disconnects, removals, changed.Task); }
+
+    public async Task<UpstreamPreparation> DisconnectAsync(CancellationToken cancellationToken)
+    {
+        bool requested = false;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var before = ReadMarks();
+            var snapshot = transport.Capture();
+            if (snapshot is null || snapshot.Availability == UpstreamAvailability.Unavailable) return UpstreamPreparation.Failed;
+            lock (gate) tracked = snapshot.InterfaceId;
+            var verify = transport.Capture();
+            var marks = ReadMarks();
+            if (before.Version != marks.Version || verify != snapshot) return UpstreamPreparation.Failed;
+            if (snapshot.Availability == UpstreamAvailability.Offline) return UpstreamPreparation.AlreadyOffline;
+            if (string.IsNullOrEmpty(snapshot.Profile)) return UpstreamPreparation.Failed;
+            cancellationToken.ThrowIfCancellationRequested();
+            originalProfile = snapshot.Profile;
+            requested = true;
+            if (!transport.Disconnect(snapshot.InterfaceId)) return UpstreamPreparation.Failed;
+            // Once Windows accepts a disconnect it cannot be cancelled. Continue
+            // observing it after Stop so the engine can restore an owned change.
+            using var timer = new CancellationTokenSource(deadline);
+            while (true)
+            {
+                timer.Token.ThrowIfCancellationRequested();
+                var current = ReadMarks();
+                var observed = transport.Capture();
+                var after = ReadMarks();
+                if (current.Version != after.Version) continue;
+                if (observed is null || observed.InterfaceId != tracked || after.Removals != marks.Removals || after.Starts != marks.Starts) return UpstreamPreparation.Uncertain;
+                if (observed.Availability == UpstreamAvailability.Offline && after.Disconnects > marks.Disconnects)
+                {
+                    ownedStarts = after.Starts;
+                    ownedRemovals = after.Removals;
+                    owned = true;
+                    return UpstreamPreparation.Disconnected;
+                }
+                if (observed.Availability == UpstreamAvailability.Unavailable) return UpstreamPreparation.Uncertain;
+                await current.Signal.WaitAsync(timer.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { return requested ? UpstreamPreparation.Uncertain : UpstreamPreparation.Failed; }
+        catch { return requested ? UpstreamPreparation.Uncertain : UpstreamPreparation.Failed; }
+    }
+
+    public async Task<UpstreamRestoration> RestoreAsync(CancellationToken cancellationToken)
+    {
+        if (!owned || originalProfile is null) return UpstreamRestoration.Failed;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var before = ReadMarks();
+            var snapshot = transport.Capture();
+            var after = ReadMarks();
+            if (before.Version != after.Version || snapshot is null || snapshot.InterfaceId != tracked || after.Removals != ownedRemovals) return UpstreamRestoration.Failed;
+            if (snapshot.Availability == UpstreamAvailability.Connected)
+                return string.Equals(snapshot.Profile, originalProfile, StringComparison.Ordinal) ? UpstreamRestoration.Restored : UpstreamRestoration.UserChangedNetwork;
+            if (after.Starts != ownedStarts) return UpstreamRestoration.UserChangedNetwork;
+            if (snapshot.Availability != UpstreamAvailability.Offline) return UpstreamRestoration.Failed;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!transport.Connect(tracked, originalProfile)) return UpstreamRestoration.Failed;
+            using var timer = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timer.CancelAfter(deadline);
+            while (true)
+            {
+                timer.Token.ThrowIfCancellationRequested();
+                var current = ReadMarks();
+                var observed = transport.Capture();
+                var next = ReadMarks();
+                if (current.Version != next.Version) continue;
+                if (observed is null || observed.InterfaceId != tracked || next.Removals != ownedRemovals) return UpstreamRestoration.Failed;
+                if (observed.Availability == UpstreamAvailability.Connected && !string.Equals(observed.Profile, originalProfile, StringComparison.Ordinal)) return UpstreamRestoration.UserChangedNetwork;
+                if (observed.Availability == UpstreamAvailability.Connected && next.Completions > after.Completions) return UpstreamRestoration.Restored;
+                if (next.Failures > after.Failures) return UpstreamRestoration.Failed;
+                await current.Signal.WaitAsync(timer.Token).ConfigureAwait(false);
+            }
+        }
+        catch { return UpstreamRestoration.Failed; }
+    }
+
+    public async Task CloseAsync()
+    {
+        transport.Changed -= OnChanged;
+        await transport.CloseAsync().ConfigureAwait(false);
+    }
+}

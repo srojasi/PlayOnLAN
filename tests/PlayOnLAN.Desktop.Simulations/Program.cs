@@ -19,15 +19,32 @@ static int Main(string[] args)
             Console.WriteLine($"PASS read-only WLAN discovery: {snapshot.WlanInventory.State}, interfaces: {snapshot.WlanInterfaces.Count}; GO band remains unknown");
             return 0;
         }
+        // Verify ABI layouts without opening a WLAN handle or accessing an adapter.
+        if (IntPtr.Size == 8)
+        {
+            const System.Reflection.BindingFlags nested = System.Reflection.BindingFlags.NonPublic;
+            var transportType = typeof(PlayOnLAN.Windows.NativeWlanTransitionTransport);
+            var notification = transportType.GetNestedType("NotificationData", nested)!;
+            var parameters = transportType.GetNestedType("ConnectionParameters", nested)!;
+            var row = typeof(PlayOnLAN.Windows.UpstreamDiscovery).GetNestedType("InterfaceRowPrefix", nested)!;
+            Check(System.Runtime.InteropServices.Marshal.SizeOf(notification) == 40);
+            Check(System.Runtime.InteropServices.Marshal.OffsetOf(notification, "Data").ToInt32() == 32);
+            Check(System.Runtime.InteropServices.Marshal.SizeOf(parameters) == 40);
+            Check(System.Runtime.InteropServices.Marshal.OffsetOf(parameters, "Profile").ToInt32() == 8);
+            Check(System.Runtime.InteropServices.Marshal.OffsetOf(row, "Flags").ToInt32() == 1152);
+        }
         // No window is shown and RealMode is left unchecked throughout.
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         try { new PlayOnLAN.Windows.WirelessDiagnostics().Capture(Array.Empty<string>(), cancelled.Token); throw new InvalidOperationException("Cancellation ignored"); }
         catch (OperationCanceledException) { }
+        DesktopUpstream? dedicated = null;
+        bool delayDedicated = true;
         var window = new MainWindow((_, _) => throw new System.IO.IOException("private diagnostic failure"), () => new PlayOnLAN.Windows.StreamingHostSnapshot(
             new[] { new PlayOnLAN.Core.HostStatus(PlayOnLAN.Core.HostKind.Apollo, PlayOnLAN.Core.HostPresence.Running, "test-version") }, "Unknown"),
-            () => new PlayOnLAN.Core.UpstreamObservation(PlayOnLAN.Core.UpstreamAvailability.Connected, "Synthetic profile"));
+            () => new PlayOnLAN.Core.UpstreamObservation(PlayOnLAN.Core.UpstreamAvailability.Connected, "Synthetic profile"),
+            isSimulation => { Check(isSimulation); dedicated = new DesktopUpstream(); if (!delayDedicated) dedicated.Complete(); return dedicated; });
         var mode = Find<CheckBox>(window, "RealMode");
         var name = Find<TextBox>(window, "NetworkName");
         var masked = Find<PasswordBox>(window, "MaskedPassword");
@@ -38,11 +55,13 @@ static int Main(string[] args)
         var refresh = Find<Button>(window, "DiagnosticsRefresh");
         var diagnosticText = Find<TextBlock>(window, "DiagnosticsText");
         var band = Find<TextBlock>(window, "BandStatus");
+        var policy = Find<ComboBox>(window, "ConnectionPolicy");
+        Check(policy.SelectedIndex == 0);
         var hostRefresh = Find<Button>(window, "HostRefresh");
         var hostStatus = Find<TextBlock>(window, "HostStatusLabel");
         Click(hostRefresh);
-        WaitUntil(() => hostRefresh.IsEnabled && hostStatus.Text.Contains("Apollo: running", StringComparison.Ordinal));
-        Check(hostStatus.Text.Contains("Readiness and streaming: unknown", StringComparison.Ordinal));
+        WaitUntil(() => hostRefresh.IsEnabled && hostStatus.Text.Contains("Apollo location: running", StringComparison.Ordinal));
+        Check(hostStatus.Text.Contains("readiness and streaming: unknown", StringComparison.Ordinal));
         var upstreamRefresh = Find<Button>(window, "UpstreamRefresh");
         var upstreamStatus = Find<TextBlock>(window, "UpstreamStatusLabel");
         Click(upstreamRefresh);
@@ -72,7 +91,29 @@ static int Main(string[] args)
             Check(name.Text == "Simulation Test" && masked.Password == "TestPassword9");
             Check(network.Text == "Not running");
         }
+        policy.SelectedIndex = 1;
+        Click(action);
+        WaitUntil(() => dedicated is not null && dedicated.Entered && action.IsEnabled);
+        Check(!policy.IsEnabled && name.IsReadOnly && !masked.IsEnabled && reveal.IsEnabled);
+        Click(action);
+        dedicated!.Complete();
+        WaitUntil(() => action.IsEnabled && policy.IsEnabled && !name.IsReadOnly);
+        Check(dedicated.Restores == 0 && network.Text == "Not running");
+        delayDedicated = false;
+        for (int i = 0; i < 2; i++)
+        {
+            Click(action);
+            WaitUntil(() => network.Text == "Active");
+            Check(!policy.IsEnabled && name.IsReadOnly);
+            Click(action);
+            WaitUntil(() => action.IsEnabled && policy.IsEnabled && network.Text == "Not running");
+        }
+        bool windowClosed = false;
+        window.Closed += (_, _) => windowClosed = true;
+        Click(action);
+        WaitUntil(() => network.Text == "Active");
         window.Close();
+        WaitUntil(() => windowClosed);
         var unknown = PlayOnLAN.Core.Observation<string>.Create(PlayOnLAN.Core.ObservationState.Unknown, null, "test");
         var observedBand = PlayOnLAN.Core.Observation<string>.Create(PlayOnLAN.Core.ObservationState.Observed, "synthetic band", "test only");
         var synthetic = new PlayOnLAN.Core.WirelessSnapshot(unknown, unknown, unknown, observedBand, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown, Array.Empty<PlayOnLAN.Core.WirelessCapability>());
@@ -89,7 +130,7 @@ static int Main(string[] args)
         WaitUntil(() => presentationAction.IsEnabled && presentationNetwork.Text == "Not running");
         Check(presentationBand.Text == "Unknown");
         presentationWindow.Close();
-        Console.WriteLine("PASS desktop simulation: host and diagnostic binding, cancellation, failure isolation, credential locking, reveal and repeated sessions");
+        Console.WriteLine("PASS desktop simulation: policy, preparation cancellation, host and diagnostic binding, credential locking, reveal and repeated sessions");
         return 0;
     }
     catch (Exception error)
@@ -97,6 +138,16 @@ static int Main(string[] args)
         Console.Error.WriteLine($"FAIL desktop simulation: {error.GetType().Name}");
         return 1;
     }
+}
+
+sealed class DesktopUpstream : PlayOnLAN.Core.IUpstreamControl
+{
+    private readonly TaskCompletionSource<PlayOnLAN.Core.UpstreamPreparation> pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public volatile bool Entered;
+    public int Restores;
+    public Task<PlayOnLAN.Core.UpstreamPreparation> DisconnectAsync(CancellationToken cancellationToken) { Entered = true; return pending.Task; }
+    public Task<PlayOnLAN.Core.UpstreamRestoration> RestoreAsync(CancellationToken cancellationToken) { Restores++; return Task.FromResult(PlayOnLAN.Core.UpstreamRestoration.Restored); }
+    public void Complete() => pending.TrySetResult(PlayOnLAN.Core.UpstreamPreparation.AlreadyOffline);
 }
 static int RunMemoryProbe()
 {

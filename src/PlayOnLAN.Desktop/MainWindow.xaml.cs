@@ -18,15 +18,17 @@ public partial class MainWindow : Window
     private readonly Func<IReadOnlyList<string>, CancellationToken, WirelessSnapshot> captureDiagnostics;
     private readonly Func<StreamingHostSnapshot> captureHosts;
     private readonly Func<UpstreamObservation> captureUpstream;
+    private readonly Func<bool, IUpstreamControl> createUpstreamControl;
 
     public MainWindow() : this((endpoints, token) => new WirelessDiagnostics().Capture(endpoints, token)) { }
     public MainWindow(Func<IReadOnlyList<string>, CancellationToken, WirelessSnapshot> captureDiagnostics)
         : this(captureDiagnostics, () => new StreamingHostDiscovery().Capture(), () => new UpstreamDiscovery().Capture()) { }
-    public MainWindow(Func<IReadOnlyList<string>, CancellationToken, WirelessSnapshot> captureDiagnostics, Func<StreamingHostSnapshot> captureHosts, Func<UpstreamObservation> captureUpstream)
+    public MainWindow(Func<IReadOnlyList<string>, CancellationToken, WirelessSnapshot> captureDiagnostics, Func<StreamingHostSnapshot> captureHosts, Func<UpstreamObservation> captureUpstream, Func<bool, IUpstreamControl>? createUpstreamControl = null)
     {
         this.captureDiagnostics = captureDiagnostics;
         this.captureHosts = captureHosts;
         this.captureUpstream = captureUpstream;
+        this.createUpstreamControl = createUpstreamControl ?? (isSimulation => isSimulation ? new SimulatedUpstreamControl() : new VerifiedUpstreamControl(new NativeWlanTransitionTransport()));
         InitializeComponent();
         MaskedPassword.Password = Credentials.Generate(true);
     }
@@ -48,6 +50,7 @@ public partial class MainWindow : Window
                 }
                 ValidationMessage.Text = "";
                 ClearDiagnostics();
+                UpstreamStatusLabel.Text = "Upstream Wi-Fi: refresh for current status";
                 SetEditingEnabled(false);
                 simulated = RealMode.IsChecked != true;
                 ISessionPlatform platform = simulated ? new SimulatedSessionPlatform() : new WindowsSessionPlatform();
@@ -55,24 +58,45 @@ public partial class MainWindow : Window
                 session.Changed += OnChanged;
                 RealMode.IsEnabled = false;
                 ModeLabel.Text = simulated ? "SIMULATION - NO NETWORK CHANGES" : "REAL WI-FI DIRECT SESSION";
-                session.Start(networkName, password);
-                Display();
+                var current = session;
+                if (ConnectionPolicy.SelectedIndex == 1)
+                {
+                    PreparationStatus.Text = "Network preparation: opening WLAN notifications";
+                    var control = await Task.Run(() => createUpstreamControl(simulated));
+                    if (closing || session != current || current.State != SessionState.Normal)
+                    {
+                        await control.CloseAsync();
+                        return;
+                    }
+                    Task preparation = current.StartDedicatedAsync(networkName, password, control);
+                    Display();
+                    ActionButton.IsEnabled = true;
+                    await preparation;
+                }
+                else
+                {
+                    PreparationStatus.Text = "Network preparation: upstream preserved";
+                    current.Start(networkName, password);
+                    Display();
+                }
             }
             else await StopSessionAsync();
         }
         catch (Exception error)
         {
-            StateDescription.Text = $"Session error: {error.GetType().Name}. Recovery may be required.";
-            ActionButton.IsEnabled = false;
+            if (session is not null) await StopSessionAsync();
+            StateDescription.Text = $"Could not prepare Gaming Mode ({error.GetType().Name}). Check Wi-Fi in Windows Settings or use Keep Internet Connection.";
+            ActionButton.IsEnabled = !closing && session is null;
             return;
         }
-        ActionButton.IsEnabled = !closing && session?.State != SessionState.RecoveryRequired;
+        ActionButton.IsEnabled = !closing && (session is null || session.State is not (SessionState.Stopping or SessionState.RecoveryRequired));
     }
     private void SetEditingEnabled(bool enabled)
     {
         NetworkName.IsReadOnly = !enabled;
         MaskedPassword.IsEnabled = enabled;
         VisiblePassword.IsReadOnly = !enabled;
+        ConnectionPolicy.IsEnabled = enabled;
     }
     private void OnPasswordChanged(object sender, RoutedEventArgs e)
     {
@@ -120,9 +144,9 @@ public partial class MainWindow : Window
             var result = await Task.Run(captureUpstream);
             UpstreamStatusLabel.Text = result.Availability switch
             {
-                UpstreamAvailability.Connected => $"Upstream Wi-Fi profile: {result.Profile}",
-                UpstreamAvailability.Offline => "Upstream Wi-Fi: offline",
-                _ => "Upstream Wi-Fi: unavailable or ambiguous"
+                UpstreamAvailability.Connected => $"Upstream Wi-Fi profile (last refresh): {result.Profile}",
+                UpstreamAvailability.Offline => "Upstream Wi-Fi (last refresh): offline",
+                _ => "Upstream Wi-Fi (last refresh): unavailable or ambiguous"
             };
         }
         catch { UpstreamStatusLabel.Text = "Upstream Wi-Fi: unavailable or ambiguous"; }
@@ -134,7 +158,7 @@ public partial class MainWindow : Window
         try
         {
             var result = await Task.Run(captureHosts);
-            HostStatusLabel.Text = string.Join("; ", result.Hosts.Select(host => $"{host.Kind}: {HostLabel(host.Presence)}{(host.Version is null ? "" : " (" + host.Version + ")")}")) + $"; compatible service: {result.SharedServiceState}. Readiness and streaming: unknown.";
+            HostStatusLabel.Text = string.Join("; ", result.Hosts.Select(host => $"{host.Kind} location: {HostLabel(host.Presence)}{(host.Version is null ? "" : " (" + host.Version + ")")}")) + $"; compatible service: {result.SharedServiceState}. Executable identity, readiness and streaming: unknown.";
         }
         catch { HostStatusLabel.Text = "Streaming host information unavailable. Readiness and streaming: unknown."; }
         finally { HostRefresh.IsEnabled = true; }
@@ -149,7 +173,12 @@ public partial class MainWindow : Window
     private void OnChanged()
     {
         if (Dispatcher.HasShutdownStarted || Interlocked.Exchange(ref displayPending, 1) != 0) return;
-        Dispatcher.BeginInvoke(() => { Interlocked.Exchange(ref displayPending, 0); Display(); });
+        Dispatcher.BeginInvoke(() =>
+        {
+            Interlocked.Exchange(ref displayPending, 0);
+            Display();
+            if (session?.State == SessionState.Normal) _ = StopSessionAsync();
+        });
     }
     private static string Show(Observation<string> value) => value.State == ObservationState.Observed ? value.Value ?? "Unknown" : value.State switch
     {
@@ -203,7 +232,8 @@ public partial class MainWindow : Window
         NetworkStatus.Text = presentation.Network;
         HostIp.Text = presentation.HostIp;
         ClientCount.Text = presentation.Clients;
-        ActionButton.Content = state == SessionState.Normal ? "Start session" : state == SessionState.RecoveryRequired ? "Recovery required" : "Stop session";
+        if (ConnectionPolicy.SelectedIndex == 1) PreparationStatus.Text = $"Network preparation/restoration: {session.NetworkStatus}";
+        ActionButton.Content = state == SessionState.Normal ? "Start Gaming Mode" : state == SessionState.RecoveryRequired ? "Recovery required" : "Stop Gaming Mode";
         if (state == SessionState.RecoveryRequired) ActionButton.IsEnabled = false;
     }
     private async Task StopSessionAsync()
@@ -212,18 +242,24 @@ public partial class MainWindow : Window
         var current = session;
         ClearDiagnostics();
         var outcome = await current.StopAsync();
-        if (outcome != SessionShutdown.Confirmed) { Display(); return; }
+        if (outcome == SessionShutdown.RecoveryRequired) { Display(); return; }
+        if (session != current) return;
+        if (ConnectionPolicy.SelectedIndex == 1) PreparationStatus.Text = $"Network preparation/restoration: {current.NetworkStatus}";
         current.Changed -= OnChanged;
         session = null;
+        UpstreamStatusLabel.Text = "Upstream Wi-Fi: refresh for current status";
         RealMode.IsEnabled = true;
         SetEditingEnabled(true);
         StateLabel.Text = "Normal mode";
-        StateDescription.Text = "Session stopped.";
+        StateDescription.Text = current.NetworkStatus == "Could not disconnect upstream Wi-Fi"
+            ? "Could not safely prepare Wi-Fi. Check Windows Wi-Fi settings or use Keep Internet Connection."
+            : "Session stopped.";
         LinkLabel.Text = "Disconnected";
         NetworkStatus.Text = "Not running";
         HostIp.Text = "Unknown";
         ClientCount.Text = "Unknown";
-        ActionButton.Content = "Start session";
+        ActionButton.Content = "Start Gaming Mode";
+        ActionButton.IsEnabled = !closing;
     }
     protected override async void OnClosing(CancelEventArgs e)
     {
@@ -236,7 +272,7 @@ public partial class MainWindow : Window
             ActionButton.IsEnabled = false;
             await StopSessionAsync();
             if (session?.State == SessionState.RecoveryRequired)
-                MessageBox.Show(this, $"{session.FailureReason} Check Wi-Fi in Windows Settings.", "Recovery required");
+                MessageBox.Show(this, $"{session.NetworkStatus}. {session.FailureReason} Check the access point and reconnect Wi-Fi manually in Windows Settings.", "Recovery required");
             allowClose = true;
             Close();
             return;

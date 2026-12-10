@@ -1,0 +1,94 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using PlayOnLAN.Core;
+
+namespace PlayOnLAN.Windows;
+
+// Construct only for an explicitly selected real Dedicated Gaming session.
+// Notification callbacks do not call WLAN APIs or block on the UI.
+public sealed class NativeWlanTransitionTransport : IWlanTransitionTransport
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NotificationData
+    {
+        public uint Source, Code;
+        public Guid InterfaceId;
+        public uint DataSize;
+        public IntPtr Data;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ConnectionParameters
+    {
+        public int Mode;
+        [MarshalAs(UnmanagedType.LPWStr)] public string Profile;
+        public IntPtr Ssid, DesiredBssidList;
+        public int BssType;
+        public uint Flags;
+    }
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    private delegate void NotificationCallback(ref NotificationData data, IntPtr context);
+
+#pragma warning disable SYSLIB1054
+    [DllImport("wlanapi.dll")] private static extern uint WlanOpenHandle(uint version, IntPtr reserved, out uint negotiated, out IntPtr handle);
+    [DllImport("wlanapi.dll")] private static extern uint WlanCloseHandle(IntPtr handle, IntPtr reserved);
+    [DllImport("wlanapi.dll")] private static extern uint WlanRegisterNotification(IntPtr handle, uint source, [MarshalAs(UnmanagedType.Bool)] bool ignoreDuplicates, NotificationCallback? callback, IntPtr context, IntPtr reserved, out uint previousSource);
+    [DllImport("wlanapi.dll")] private static extern uint WlanDisconnect(IntPtr handle, ref Guid id, IntPtr reserved);
+    [DllImport("wlanapi.dll", CharSet = CharSet.Unicode)] private static extern uint WlanConnect(IntPtr handle, ref Guid id, ref ConnectionParameters parameters, IntPtr reserved);
+#pragma warning restore SYSLIB1054
+
+    private readonly NotificationCallback callback;
+    private IntPtr handle;
+    private int closed;
+    public event Action<Guid, WlanEventKind>? Changed;
+
+    public NativeWlanTransitionTransport()
+    {
+        callback = OnNotification;
+        uint error = WlanOpenHandle(2, IntPtr.Zero, out _, out handle);
+        if (error != 0) throw new Win32Exception((int)error);
+        error = WlanRegisterNotification(handle, 8, false, callback, IntPtr.Zero, IntPtr.Zero, out _);
+        if (error != 0)
+        {
+            WlanCloseHandle(handle, IntPtr.Zero);
+            handle = IntPtr.Zero;
+            throw new Win32Exception((int)error);
+        }
+    }
+    private void OnNotification(ref NotificationData data, IntPtr context)
+    {
+        if (data.Source != 8) return;
+        // Ignore scan and profile chatter; only transitions and interface changes
+        // can affect ownership. This keeps stable sessions free of scan activity.
+        if (data.Code is not (9 or 10 or 11 or 13 or 14 or 20 or 21)) return;
+        var kind = data.Code switch
+        {
+            9 => WlanEventKind.ConnectionStarted,
+            10 => WlanEventKind.ConnectionCompleted,
+            11 => WlanEventKind.ConnectionFailed,
+            14 => WlanEventKind.InterfaceRemoved,
+            21 => WlanEventKind.Disconnected,
+            _ => WlanEventKind.Other
+        };
+        try { Changed?.Invoke(data.InterfaceId, kind); } catch { }
+    }
+    public WlanSnapshot? Capture()
+    {
+        var snapshot = new UpstreamDiscovery().CapturePhysical();
+        return snapshot is null ? null : new(snapshot.Id, snapshot.Availability, snapshot.Profile);
+    }
+    public bool Disconnect(Guid interfaceId) => WlanDisconnect(handle, ref interfaceId, IntPtr.Zero) == 0;
+    public bool Connect(Guid interfaceId, string profile)
+    {
+        var parameters = new ConnectionParameters { Mode = 0, Profile = profile, BssType = 1 };
+        return WlanConnect(handle, ref interfaceId, ref parameters, IntPtr.Zero) == 0;
+    }
+    public Task CloseAsync() => Task.Run(() =>
+    {
+        if (Interlocked.Exchange(ref closed, 1) != 0) return;
+        uint unregister = WlanRegisterNotification(handle, 0, false, null, IntPtr.Zero, IntPtr.Zero, out _);
+        uint close = WlanCloseHandle(handle, IntPtr.Zero);
+        GC.KeepAlive(callback);
+        handle = IntPtr.Zero;
+        if (unregister != 0 || close != 0) throw new Win32Exception((int)(unregister != 0 ? unregister : close));
+    });
+}

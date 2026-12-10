@@ -45,6 +45,7 @@ public sealed class SessionEngine
     private IUpstreamControl? upstream;
     private CancellationTokenSource? preparationCancellation;
     private Task? preparation;
+    private Task? transition;
     private bool upstreamOwned;
     private bool preparationUncertain;
     private string networkStatus = "Not changed";
@@ -126,7 +127,9 @@ public sealed class SessionEngine
                 lock (gate) networkStatus = "Preparation cancelled before network changes";
                 return;
             }
-            UpstreamPreparation result = await upstream!.DisconnectAsync(cancellationToken).WaitAsync(timeout).ConfigureAwait(false);
+            Task<UpstreamPreparation> operation = Task.Run(() => upstream!.DisconnectAsync(cancellationToken));
+            lock (gate) transition = operation;
+            UpstreamPreparation result = await operation.WaitAsync(timeout).ConfigureAwait(false);
             lock (gate)
             {
                 upstreamOwned = result == UpstreamPreparation.Disconnected;
@@ -147,6 +150,8 @@ public sealed class SessionEngine
         }
         catch
         {
+            // Mark cancellation synchronously even if the queued transition has not begun.
+            if (preparationCancellation is not null) _ = ObserveAsync(preparationCancellation.CancelAsync());
             lock (gate) { preparationUncertain = true; networkStatus = "Upstream transition uncertain; manual recovery required"; }
         }
         finally
@@ -170,7 +175,8 @@ public sealed class SessionEngine
             var cancellation = preparationCancellation;
             clients.Stop();
             lifecycle.RequestStop();
-            Task cancellationFinished = cancellation is null ? Task.CompletedTask : Task.Run(cancellation.Cancel);
+            // CancelAsync marks the token immediately; registered callbacks run off-thread.
+            Task cancellationFinished = cancellation is null ? Task.CompletedTask : cancellation.CancelAsync();
             shutdown = Task.Run(() => StopCoreAsync(cancellationFinished));
         }
         Notify();
@@ -193,26 +199,67 @@ public sealed class SessionEngine
         bool publisherDetached = await PublisherCoordinator.DetachAsync(platform.DetachPublisherHandler, timeout).ConfigureAwait(false);
         if (!publisherDetached) outcome = ShutdownOutcome.RecoveryRequired;
         bool restore;
+        Task? restoration = null;
+        Task? restorationCancellation = null;
         lock (gate) restore = upstreamOwned && preparationCompleted && !preparationUncertain && detached && cleaned && publisherDetached && (outcome == ShutdownOutcome.NotStarted || lifecycle.StopConfirmed);
         if (restore)
         {
             lock (gate) networkStatus = "Restoring upstream Wi-Fi";
             Notify();
+            var restoreDeadline = new CancellationTokenSource(timeout);
             try
             {
-                using var restoreDeadline = new CancellationTokenSource(timeout);
-                var result = await upstream!.RestoreAsync(restoreDeadline.Token).WaitAsync(timeout).ConfigureAwait(false);
+                CancellationToken restoreToken = restoreDeadline.Token;
+                Task<UpstreamRestoration> operation = Task.Run(() => upstream!.RestoreAsync(restoreToken));
+                restoration = operation;
+                var result = await operation.WaitAsync(timeout).ConfigureAwait(false);
                 lock (gate) networkStatus = result switch
                 {
                     UpstreamRestoration.Restored => "Upstream Wi-Fi restored",
-                    UpstreamRestoration.UserChangedNetwork => "A different connection was preserved",
+                    UpstreamRestoration.UserChangedNetwork => "A changed connection or connection attempt was left unchanged",
                     _ => "Upstream restoration failed; reconnect manually"
                 };
                 if (result == UpstreamRestoration.Failed) outcome = ShutdownOutcome.RecoveryRequired;
             }
-            catch { lock (gate) networkStatus = "Upstream restoration uncertain; reconnect manually"; outcome = ShutdownOutcome.RecoveryRequired; }
+            catch
+            {
+                restorationCancellation = restoreDeadline.CancelAsync();
+                lock (gate) networkStatus = "Upstream restoration uncertain; reconnect manually";
+                outcome = ShutdownOutcome.RecoveryRequired;
+            }
+            finally
+            {
+                if ((restoration is null || restoration.IsCompleted) && (restorationCancellation is null || restorationCancellation.IsCompleted)) restoreDeadline.Dispose();
+                else _ = DisposeAfterAsync(restoreDeadline, restoration, restorationCancellation);
+            }
         }
         lock (gate) if (preparationUncertain || (upstreamOwned && !restore)) outcome = ShutdownOutcome.RecoveryRequired;
+        bool deferredCleanup = false;
+        if (upstream is not null)
+        {
+            Task? pendingTransition;
+            lock (gate) pendingTransition = transition;
+            if (!cancellationCompleted || !preparationCompleted || (pendingTransition is not null && !pendingTransition.IsCompleted) || (restoration is not null && !restoration.IsCompleted) || (restorationCancellation is not null && !restorationCancellation.IsCompleted))
+            {
+                outcome = ShutdownOutcome.RecoveryRequired;
+                deferredCleanup = true;
+                _ = CloseAfterAsync(upstream, preparation, restoration, cancellationFinished, restorationCancellation);
+            }
+            else
+            {
+                Task close = Task.Run(upstream.CloseAsync);
+                if (!await PublisherCoordinator.CompletesWithinAsync(close, timeout).ConfigureAwait(false))
+                {
+                    outcome = ShutdownOutcome.RecoveryRequired;
+                    _ = ObserveAsync(close);
+                }
+                else
+                {
+                    try { await close.ConfigureAwait(false); }
+                    catch { outcome = ShutdownOutcome.RecoveryRequired; }
+                }
+            }
+        }
         lock (gate)
         {
             password = null;
@@ -221,9 +268,28 @@ public sealed class SessionEngine
             activeClient = null;
             state = outcome == ShutdownOutcome.RecoveryRequired ? SessionState.RecoveryRequired : SessionState.Normal;
         }
-        if (cancellationCompleted && preparationCompleted) preparationCancellation?.Dispose();
+        if (!deferredCleanup && cancellationCompleted && preparationCompleted && (transition is null || transition.IsCompleted)) preparationCancellation?.Dispose();
         Notify();
         return (SessionShutdown)outcome;
+    }
+    private static async Task ObserveAsync(Task task) { try { await task.ConfigureAwait(false); } catch { } }
+    private static async Task DisposeAfterAsync(CancellationTokenSource source, Task? operation, Task? cancellation)
+    {
+        if (operation is not null) await ObserveAsync(operation).ConfigureAwait(false);
+        if (cancellation is not null) await ObserveAsync(cancellation).ConfigureAwait(false);
+        source.Dispose();
+    }
+    private async Task CloseAfterAsync(IUpstreamControl control, Task? pendingPreparation, Task? pendingRestoration, Task cancellationFinished, Task? restorationCancellation)
+    {
+        if (pendingPreparation is not null) await ObserveAsync(pendingPreparation).ConfigureAwait(false);
+        Task? pendingTransition;
+        lock (gate) pendingTransition = transition;
+        if (pendingTransition is not null) await ObserveAsync(pendingTransition).ConfigureAwait(false);
+        if (pendingRestoration is not null) await ObserveAsync(pendingRestoration).ConfigureAwait(false);
+        if (restorationCancellation is not null) await ObserveAsync(restorationCancellation).ConfigureAwait(false);
+        await ObserveAsync(cancellationFinished).ConfigureAwait(false);
+        preparationCancellation?.Dispose();
+        try { await control.CloseAsync().ConfigureAwait(false); } catch { }
     }
     private void OnPublisherChanged(PublisherStatus status, string error)
     {

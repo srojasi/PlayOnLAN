@@ -40,25 +40,34 @@ public sealed class UpstreamDiscovery
     [DllImport("iphlpapi.dll")] private static extern uint GetIfEntry2(IntPtr row);
 #pragma warning restore SYSLIB1054
 
+    internal sealed record PhysicalSnapshot(Guid Id, UpstreamAvailability Availability, string? Profile);
     public UpstreamObservation Capture()
     {
-        var candidates = new List<UpstreamCandidate>();
+        var snapshot = CapturePhysical();
+        return snapshot is null ? new(UpstreamAvailability.Unavailable, null) : new(snapshot.Availability, snapshot.Profile);
+    }
+
+    // A transition is permitted only with exactly one identifiable physical WLAN
+    // interface. Do not guess which of several adapters owns the GO radio.
+    internal PhysicalSnapshot? CapturePhysical()
+    {
+        var candidates = new List<PhysicalSnapshot>();
         IntPtr handle = IntPtr.Zero, list = IntPtr.Zero;
         try
         {
             if (WlanOpenHandle(2, IntPtr.Zero, out _, out handle) != 0 || WlanEnumInterfaces(handle, IntPtr.Zero, out list) != 0)
-                return new(UpstreamAvailability.Unavailable, null);
+                return null;
             int count = Marshal.ReadInt32(list);
-            if (count is < 0 or > 256) return new(UpstreamAvailability.Unavailable, null);
+            if (count is < 0 or > 256) return null;
             int size = Marshal.SizeOf<WlanInterface>();
             for (int i = 0; i < count; i++)
             {
                 var info = Marshal.PtrToStructure<WlanInterface>(IntPtr.Add(list, 8 + i * size));
                 bool? physical = IsHardwareInterface(info.Id);
-                if (physical is null) return new(UpstreamAvailability.Unavailable, null);
+                if (physical is null) return null;
                 if (!physical.Value) continue;
-                if (info.State == 4) { candidates.Add(new(true, false, true, null)); continue; }
-                if (info.State != 1) { candidates.Add(new(true, false, false, null)); continue; }
+                if (info.State == 4) { candidates.Add(new(info.Id, UpstreamAvailability.Offline, null)); continue; }
+                if (info.State != 1) { candidates.Add(new(info.Id, UpstreamAvailability.Unavailable, null)); continue; }
                 Guid id = info.Id;
                 IntPtr data = IntPtr.Zero;
                 try
@@ -66,18 +75,18 @@ public sealed class UpstreamDiscovery
                     uint result = WlanQueryInterface(handle, ref id, 7, IntPtr.Zero, out uint bytes, out data, out _);
                     if (result != 0 || data == IntPtr.Zero || bytes < 560 || Marshal.ReadInt32(data, 0) != 1 || Marshal.ReadInt32(data, 4) != 0 || Marshal.ReadInt32(data, 556) != 1)
                     {
-                        candidates.Add(new(true, true, false, null));
+                        candidates.Add(new(info.Id, UpstreamAvailability.Unavailable, null));
                         continue;
                     }
                     string profile = (Marshal.PtrToStringUni(IntPtr.Add(data, 8), 256) ?? "").TrimEnd('\0');
-                    candidates.Add(new(true, true, true, profile));
+                    candidates.Add(new(info.Id, string.IsNullOrWhiteSpace(profile) ? UpstreamAvailability.Unavailable : UpstreamAvailability.Connected, profile));
                 }
                 finally { if (data != IntPtr.Zero) WlanFreeMemory(data); }
             }
-            return UpstreamInterpretation.Interpret(candidates, true);
+            return candidates.Count == 1 ? candidates[0] : null;
         }
-        catch (DllNotFoundException) { return new(UpstreamAvailability.Unavailable, null); }
-        catch (EntryPointNotFoundException) { return new(UpstreamAvailability.Unavailable, null); }
+        catch (DllNotFoundException) { return null; }
+        catch (EntryPointNotFoundException) { return null; }
         finally
         {
             if (list != IntPtr.Zero) WlanFreeMemory(list);

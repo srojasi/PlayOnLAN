@@ -10,4 +10,25 @@ public interface IUpstreamControl
 {
     Task<UpstreamPreparation> DisconnectAsync(CancellationToken cancellationToken);
     Task<UpstreamRestoration> RestoreAsync(CancellationToken cancellationToken);
+    Task CloseAsync() => Task.CompletedTask;
+}
+
+public enum WlanEventKind { Other, ConnectionStarted, ConnectionCompleted, ConnectionFailed, Disconnected, InterfaceRemoved }
+public sealed record WlanSnapshot(Guid InterfaceId, UpstreamAvailability Availability, string? Profile);
+
+// The native transport is replaceable so the real transition logic is exercised in simulation.
+public interface IWlanTransitionTransport
+{
+    event Action<Guid, WlanEventKind>? Changed;
+    WlanSnapshot? Capture();
+    bool Disconnect(Guid interfaceId);
+    bool Connect(Guid interfaceId, string profile);
+    Task CloseAsync();
+}
+
+// Simulation never opens a WLAN handle or changes network state.
+public sealed class SimulatedUpstreamControl : IUpstreamControl
+{
+    public Task<UpstreamPreparation> DisconnectAsync(CancellationToken cancellationToken) => Task.FromResult(UpstreamPreparation.AlreadyOffline);
+    public Task<UpstreamRestoration> RestoreAsync(CancellationToken cancellationToken) => Task.FromResult(UpstreamRestoration.Failed);
 }
