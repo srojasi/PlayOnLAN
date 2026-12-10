@@ -43,10 +43,12 @@ public sealed class NativeWlanTransitionTransport : IWlanTransitionTransport
     private readonly NotificationCallback callback;
     private IntPtr handle;
     private int closed;
+    private readonly Guid? selectedInterface;
     public event Action<Guid, WlanEventKind, string?>? Changed;
 
-    public NativeWlanTransitionTransport()
+    public NativeWlanTransitionTransport(Guid? selectedInterface = null)
     {
+        this.selectedInterface = selectedInterface;
         callback = OnNotification;
         uint error = WlanOpenHandle(2, IntPtr.Zero, out _, out handle);
         if (error != 0) throw new Win32Exception((int)error);
@@ -102,9 +104,10 @@ public sealed class NativeWlanTransitionTransport : IWlanTransitionTransport
     }
     public WlanSnapshot? Capture()
     {
-        var snapshot = new UpstreamDiscovery().CapturePhysical();
+        var snapshot = new UpstreamDiscovery().CapturePhysical(selectedInterface);
         return snapshot;
     }
+    public bool HasProfile(Guid interfaceId, string profile) => selectedInterface == interfaceId && UpstreamDiscovery.HasSavedProfile(handle, interfaceId, profile);
     public bool Disconnect(Guid interfaceId) => WlanDisconnect(handle, ref interfaceId, IntPtr.Zero) == 0;
     public bool Connect(Guid interfaceId, string profile)
     {

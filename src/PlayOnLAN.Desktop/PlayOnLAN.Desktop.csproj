@@ -3,8 +3,16 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationIcon>Assets/playonlan.ico</ApplicationIcon>
+    <Product>PlayOnLAN</Product>
+    <Description>Direct game streaming network companion</Description>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../PlayOnLAN.Windows/PlayOnLAN.Windows.csproj" /></ItemGroup>
+  <ItemGroup><PackageReference Include="QRCoder" Version="[1.9.0]" /></ItemGroup>
+  <ItemGroup><Resource Include="Assets/playonlan.ico" /></ItemGroup>
+  <ItemGroup><Content Include="../../THIRD_PARTY_NOTICES.txt" Link="THIRD_PARTY_NOTICES.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
+  <ItemGroup><Using Remove="System.Windows.Forms" /><Using Remove="System.Drawing" /></ItemGroup>
 </Project>

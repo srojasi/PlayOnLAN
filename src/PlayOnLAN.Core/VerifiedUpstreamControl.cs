@@ -12,16 +12,21 @@ public sealed class VerifiedUpstreamControl : IUpstreamControl
     private long lastStartVersion, lastCompletionVersion;
     private Guid tracked;
     private string? originalProfile;
+    private readonly Guid selectedInterface;
+    private readonly string? selectedDestination;
+    private bool waitingForOwnedDisconnect;
     private long ownedStarts, ownedCompletions, ownedRemovals, ownedProfileChanges, ownedUnmatchedTransitions;
     private bool owned;
 
     private readonly record struct Marks(long Version, long Starts, long Completions, long Failures, long Disconnects, long Removals, long ProfileChanges, long UnmatchedTransitions, long LastStartVersion, long LastCompletionVersion, Task Signal);
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public VerifiedUpstreamControl(IWlanTransitionTransport transport, TimeSpan? deadline = null)
+    public VerifiedUpstreamControl(IWlanTransitionTransport transport, TimeSpan? deadline = null, Guid selectedInterface = default, string? selectedDestination = null)
     {
         this.transport = transport;
         this.deadline = deadline ?? TimeSpan.FromSeconds(8);
+        this.selectedInterface = selectedInterface;
+        this.selectedDestination = selectedDestination;
         transport.Changed += OnChanged;
     }
     private void OnChanged(Guid id, WlanEventKind kind, string? profile)
@@ -34,7 +39,12 @@ public sealed class VerifiedUpstreamControl : IUpstreamControl
                 if (kind == WlanEventKind.ConnectionStarted) { starts++; lastStartVersion = version; }
                 if (kind is WlanEventKind.ConnectionCompleted or WlanEventKind.Disconnected)
                 {
-                    if (originalProfile is null || !string.Equals(profile, originalProfile, StringComparison.Ordinal)) unmatchedTransitions++;
+                    if (selectedDestination is not null && kind == WlanEventKind.Disconnected && waitingForOwnedDisconnect && !string.IsNullOrEmpty(profile))
+                    {
+                        waitingForOwnedDisconnect = false;
+                        disconnects++;
+                    }
+                    else if (originalProfile is null || !string.Equals(profile, originalProfile, StringComparison.Ordinal)) unmatchedTransitions++;
                     else if (kind == WlanEventKind.ConnectionCompleted) { completions++; lastCompletionVersion = version; }
                     else disconnects++;
                 }
@@ -62,10 +72,24 @@ public sealed class VerifiedUpstreamControl : IUpstreamControl
             var verify = transport.Capture();
             var marks = ReadMarks();
             if (before.Version != marks.Version || verify != snapshot) return UpstreamPreparation.Failed;
+            if (selectedDestination is not null && snapshot.InterfaceId != selectedInterface) return UpstreamPreparation.Failed;
             if (snapshot.Availability == UpstreamAvailability.Offline) return UpstreamPreparation.AlreadyOffline;
-            if (snapshot.InterfaceId == Guid.Empty || string.IsNullOrEmpty(snapshot.Profile)) return UpstreamPreparation.Failed;
+            if (snapshot.InterfaceId == Guid.Empty) return UpstreamPreparation.Failed;
+            if (selectedDestination is not null)
+            {
+                if (selectedInterface == Guid.Empty || snapshot.InterfaceId != selectedInterface || selectedDestination.Length == 0 || !transport.HasProfile(selectedInterface, selectedDestination)) return UpstreamPreparation.Failed;
+                var final = transport.Capture();
+                var finalMarks = ReadMarks();
+                if (final != snapshot || finalMarks.Version != marks.Version) return UpstreamPreparation.Failed;
+            }
+            else if (string.IsNullOrEmpty(snapshot.Profile)) return UpstreamPreparation.Failed;
             cancellationToken.ThrowIfCancellationRequested();
-            lock (gate) originalProfile = snapshot.Profile;
+            lock (gate)
+            {
+                if (version != marks.Version) return UpstreamPreparation.Failed;
+                originalProfile = selectedDestination ?? snapshot.Profile;
+                waitingForOwnedDisconnect = selectedDestination is not null;
+            }
             requested = true;
             if (!transport.Disconnect(snapshot.InterfaceId))
             {
@@ -122,13 +146,21 @@ public sealed class VerifiedUpstreamControl : IUpstreamControl
             if (after.ProfileChanges != ownedProfileChanges) return UpstreamRestoration.UserChangedNetwork;
             if (after.Starts != ownedStarts)
             {
+                if (selectedDestination is not null) return UpstreamRestoration.UserChangedNetwork;
                 bool originalConnected = snapshot.Availability == UpstreamAvailability.Connected && string.Equals(snapshot.Profile, originalProfile, StringComparison.Ordinal);
                 bool startsCompleted = after.Completions - ownedCompletions >= after.Starts - ownedStarts && after.LastCompletionVersion > after.LastStartVersion;
                 return originalConnected && startsCompleted ? UpstreamRestoration.Restored : UpstreamRestoration.UserChangedNetwork;
             }
             if (snapshot.Availability == UpstreamAvailability.Connected)
-                return string.Equals(snapshot.Profile, originalProfile, StringComparison.Ordinal) ? UpstreamRestoration.Restored : UpstreamRestoration.UserChangedNetwork;
+                return selectedDestination is null && string.Equals(snapshot.Profile, originalProfile, StringComparison.Ordinal) ? UpstreamRestoration.Restored : UpstreamRestoration.UserChangedNetwork;
             if (snapshot.Availability != UpstreamAvailability.Offline) return UpstreamRestoration.Failed;
+            if (selectedDestination is not null)
+            {
+                if (!transport.HasProfile(tracked, selectedDestination)) return UpstreamRestoration.Failed;
+                var verify = transport.Capture();
+                var verified = ReadMarks();
+                if (verify != snapshot || verified.Version != after.Version) return UpstreamRestoration.UserChangedNetwork;
+            }
             cancellationToken.ThrowIfCancellationRequested();
             if (!transport.Connect(tracked, originalProfile)) return UpstreamRestoration.Failed;
             using var timer = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -143,7 +175,7 @@ public sealed class VerifiedUpstreamControl : IUpstreamControl
                 if (observed is null || observed.InterfaceId != tracked || next.Removals != ownedRemovals || next.ProfileChanges != ownedProfileChanges || next.UnmatchedTransitions != ownedUnmatchedTransitions) return UpstreamRestoration.Failed;
                 // A different connection after our request does not prove Windows
                 // has finished that request. Do not report confirmed restoration.
-                if (observed.Availability == UpstreamAvailability.Connected && !string.Equals(observed.Profile, originalProfile, StringComparison.Ordinal)) return UpstreamRestoration.Failed;
+                if (selectedDestination is null && observed.Availability == UpstreamAvailability.Connected && !string.Equals(observed.Profile, originalProfile, StringComparison.Ordinal)) return UpstreamRestoration.Failed;
                 if (next.Failures > after.Failures) return UpstreamRestoration.Failed;
                 bool completedAfterLastStart = next.Completions > after.Completions && next.LastCompletionVersion > next.LastStartVersion && next.Completions - after.Completions >= next.Starts - after.Starts;
                 if (observed.Availability == UpstreamAvailability.Connected && completedAfterLastStart) return UpstreamRestoration.Restored;

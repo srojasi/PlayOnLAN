@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="PlayOnLAN — play and wireless signal">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#A3E635"/>
+  <path d="M15 17 L36 32 L15 47 Z" fill="#17220B"/>
+  <path d="M39 23 Q48 32 39 41 M46 15 Q62 32 46 49" fill="none" stroke="#17220B" stroke-width="4" stroke-linecap="round"/>
+</svg>

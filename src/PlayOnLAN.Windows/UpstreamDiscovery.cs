@@ -4,6 +4,11 @@ using Windows.Networking.Connectivity;
 
 namespace PlayOnLAN.Windows;
 
+public sealed record SavedWlanProfile(Guid InterfaceId, string InterfaceDescription, string ProfileName)
+{
+    public string DisplayName => $"{ProfileName} — {InterfaceDescription} ({InterfaceId})";
+}
+
 // Explicit, read-only observation. No profiles, credentials or adapter settings are modified.
 public sealed class UpstreamDiscovery
 {
@@ -13,6 +18,12 @@ public sealed class UpstreamDiscovery
         public Guid Id;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Description;
         public int State;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WlanProfile
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Name;
+        public uint Flags;
     }
 
     // Prefix of MIB_IF_ROW2 through InterfaceAndOperStatusFlags. The native output buffer
@@ -36,6 +47,7 @@ public sealed class UpstreamDiscovery
     [DllImport("wlanapi.dll")] private static extern uint WlanOpenHandle(uint version, IntPtr reserved, out uint negotiated, out IntPtr handle);
     [DllImport("wlanapi.dll")] private static extern uint WlanCloseHandle(IntPtr handle, IntPtr reserved);
     [DllImport("wlanapi.dll")] private static extern uint WlanEnumInterfaces(IntPtr handle, IntPtr reserved, out IntPtr list);
+    [DllImport("wlanapi.dll")] private static extern uint WlanGetProfileList(IntPtr handle, ref Guid id, IntPtr reserved, out IntPtr list);
     [DllImport("wlanapi.dll")] private static extern void WlanFreeMemory(IntPtr memory);
     [DllImport("iphlpapi.dll")] private static extern uint GetIfEntry2(IntPtr row);
 #pragma warning restore SYSLIB1054
@@ -51,7 +63,7 @@ public sealed class UpstreamDiscovery
     // Interface state alone never establishes the current saved WLAN profile.
     // Connected snapshots intentionally have a null profile, so the existing
     // transition controller will not disconnect or guess a restoration profile.
-    internal WlanSnapshot? CapturePhysical()
+    internal WlanSnapshot? CapturePhysical(Guid? selectedInterface = null)
     {
         var candidates = new List<WlanSnapshot>();
         IntPtr handle = IntPtr.Zero, list = IntPtr.Zero;
@@ -71,6 +83,8 @@ public sealed class UpstreamDiscovery
                 if (!physical.Value) continue;
                 candidates.Add(UpstreamInterpretation.FromInterfaceState(info.Id, info.State));
             }
+            if (selectedInterface is not null)
+                return UpstreamInterpretation.SelectPhysical(candidates, selectedInterface.Value);
             return UpstreamInterpretation.SelectPhysical(candidates);
         }
         catch (DllNotFoundException) { return null; }
@@ -85,6 +99,60 @@ public sealed class UpstreamDiscovery
                 catch (EntryPointNotFoundException) { throw new UpstreamCleanupException(); }
             }
         }
+    }
+
+    // Saved profile names are not association identities. This explicit, read-only
+    // inventory never calls WlanGetProfile and never reads stored credentials.
+    public IReadOnlyList<SavedWlanProfile> GetSavedProfiles()
+    {
+        var result = new List<SavedWlanProfile>();
+        IntPtr handle = IntPtr.Zero, interfaces = IntPtr.Zero;
+        try
+        {
+            if (WlanOpenHandle(2, IntPtr.Zero, out _, out handle) != 0 || WlanEnumInterfaces(handle, IntPtr.Zero, out interfaces) != 0 || interfaces == IntPtr.Zero)
+                throw new InvalidOperationException("WLAN interface enumeration unavailable.");
+            int count = Marshal.ReadInt32(interfaces);
+            if (count is < 0 or > 256) throw new InvalidOperationException("Invalid WLAN interface list.");
+            int size = Marshal.SizeOf<WlanInterface>();
+            for (int i = 0; i < count; i++)
+            {
+                var info = Marshal.PtrToStructure<WlanInterface>(IntPtr.Add(interfaces, 8 + i * size));
+                bool? physical = IsHardwareInterface(info.Id);
+                if (physical is null) throw new InvalidOperationException("WLAN interface identity unavailable.");
+                if (!physical.Value) continue;
+                foreach (string name in ReadProfileNames(handle, info.Id)) result.Add(new(info.Id, info.Description, name));
+            }
+            return result;
+        }
+        finally
+        {
+            if (interfaces != IntPtr.Zero) WlanFreeMemory(interfaces);
+            if (handle != IntPtr.Zero && WlanCloseHandle(handle, IntPtr.Zero) != 0) throw new UpstreamCleanupException();
+        }
+    }
+
+    internal static bool HasSavedProfile(IntPtr handle, Guid id, string name) =>
+        ReadProfileNames(handle, id).Count(value => string.Equals(value, name, StringComparison.Ordinal)) == 1;
+
+    private static IReadOnlyList<string> ReadProfileNames(IntPtr handle, Guid id)
+    {
+        IntPtr list = IntPtr.Zero;
+        try
+        {
+            if (WlanGetProfileList(handle, ref id, IntPtr.Zero, out list) != 0 || list == IntPtr.Zero)
+                throw new InvalidOperationException("Saved WLAN profiles unavailable.");
+            int count = Marshal.ReadInt32(list);
+            if (count is < 0 or > 4096) throw new InvalidOperationException("Invalid WLAN profile list.");
+            int size = Marshal.SizeOf<WlanProfile>();
+            var names = new List<string>(count);
+            for (int i = 0; i < count; i++)
+            {
+                string name = Marshal.PtrToStructure<WlanProfile>(IntPtr.Add(list, 8 + i * size)).Name;
+                if (!string.IsNullOrEmpty(name)) names.Add(name);
+            }
+            return names;
+        }
+        finally { if (list != IntPtr.Zero) WlanFreeMemory(list); }
     }
 
     // Optional display only. Never use a WinRT profile name or SSID as a

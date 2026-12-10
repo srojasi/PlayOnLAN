@@ -23,7 +23,7 @@ public static class UpstreamInterpretation
         return matches.Length == 1 ? matches[0] : null;
     }
     // WLAN interface state 1 is connected, 4 is disconnected. This observation
-    // does not identify the saved WLAN profile and cannot authorize disconnect.
+    // does not identify the saved WLAN profile or authorize disconnect by itself.
     public static WlanSnapshot FromInterfaceState(Guid interfaceId, int state) => new(interfaceId, state switch
     {
         1 => UpstreamAvailability.Connected,
@@ -39,6 +39,11 @@ public static class UpstreamInterpretation
         if (candidates.Count > 1 && candidates.All(candidate => candidate.Availability == UpstreamAvailability.Offline))
             return new(Guid.Empty, UpstreamAvailability.Offline, null);
         return null;
+    }
+    public static WlanSnapshot? SelectPhysical(IReadOnlyList<WlanSnapshot> candidates, Guid selectedInterface)
+    {
+        if (selectedInterface == Guid.Empty || candidates.Any(candidate => candidate.InterfaceId == Guid.Empty) || candidates.Select(candidate => candidate.InterfaceId).Distinct().Count() != candidates.Count) return null;
+        return candidates.SingleOrDefault(candidate => candidate.InterfaceId == selectedInterface);
     }
 
     public static UpstreamObservation Interpret(IReadOnlyList<UpstreamCandidate> candidates, bool complete)
