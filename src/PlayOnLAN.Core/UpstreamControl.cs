@@ -25,7 +25,8 @@ public sealed record WlanSnapshot(Guid InterfaceId, UpstreamAvailability Availab
 // The native transport is replaceable so the real transition logic is exercised in simulation.
 public interface IWlanTransitionTransport
 {
-    event Action<Guid, WlanEventKind>? Changed;
+    // Profile is provided only for notifications that can confirm a transition.
+    event Action<Guid, WlanEventKind, string?>? Changed;
     WlanSnapshot? Capture();
     bool Disconnect(Guid interfaceId);
     bool Connect(Guid interfaceId, string profile);

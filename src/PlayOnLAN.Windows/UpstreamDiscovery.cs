@@ -78,7 +78,7 @@ public sealed class UpstreamDiscovery
                         candidates.Add(new(info.Id, UpstreamAvailability.Unavailable, null));
                         continue;
                     }
-                    string profile = (Marshal.PtrToStringUni(IntPtr.Add(data, 8), 256) ?? "").TrimEnd('\0');
+                    string? profile = ReadFixedProfile(data, 8);
                     candidates.Add(new(info.Id, string.IsNullOrWhiteSpace(profile) ? UpstreamAvailability.Unavailable : UpstreamAvailability.Connected, profile));
                 }
                 finally { if (data != IntPtr.Zero) WlanFreeMemory(data); }
@@ -97,6 +97,15 @@ public sealed class UpstreamDiscovery
                 catch (EntryPointNotFoundException) { throw new UpstreamCleanupException(); }
             }
         }
+    }
+
+    // The containing native structure must already be checked for offset + 512 bytes.
+    internal static string? ReadFixedProfile(IntPtr buffer, int offset)
+    {
+        string? value = Marshal.PtrToStringUni(IntPtr.Add(buffer, offset), 256);
+        if (value is null) return null;
+        int end = value.IndexOf('\0');
+        return end < 0 ? null : value[..end];
     }
 
     private static bool? IsHardwareInterface(Guid id)

@@ -2,6 +2,31 @@ using PlayOnLAN.Poc;
 
 int passed = 0;
 int failed = 0;
+await Run("disconnect notifications must identify the original profile", async () =>
+{
+    foreach (string? profile in new string?[] { null, "different" })
+    {
+        var native = new FakeWlanTransport();
+        var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native, TimeSpan.FromSeconds(1));
+        native.AfterDisconnect = () => { native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null }; native.Emit(PlayOnLAN.Core.WlanEventKind.Disconnected, profile: profile); };
+        Check(await control.DisconnectAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamPreparation.Uncertain);
+        Check(native.ConnectCalls == 0);
+        await control.CloseAsync();
+    }
+});
+await Run("restore completion must identify the original profile", async () =>
+{
+    foreach (string? profile in new string?[] { null, "different" })
+    {
+        var native = new FakeWlanTransport();
+        var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native, TimeSpan.FromSeconds(1));
+        native.AfterDisconnect = () => { native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null }; native.Emit(PlayOnLAN.Core.WlanEventKind.Disconnected); };
+        native.AfterConnect = () => { native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionStarted); native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Connected, Profile = "original" }; native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionCompleted, profile: profile); };
+        Check(await control.DisconnectAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamPreparation.Disconnected);
+        Check(await control.RestoreAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamRestoration.Failed);
+        await control.CloseAsync();
+    }
+});
 await Run("terminal WLAN failure is not masked by an earlier completion", async () =>
 {
     var native = new FakeWlanTransport();
@@ -1178,7 +1203,7 @@ sealed class TestUpstream : PlayOnLAN.Core.IUpstreamControl
 
 sealed class FakeWlanTransport : PlayOnLAN.Core.IWlanTransitionTransport
 {
-    public event Action<Guid, PlayOnLAN.Core.WlanEventKind>? Changed;
+    public event Action<Guid, PlayOnLAN.Core.WlanEventKind, string?>? Changed;
     public PlayOnLAN.Core.WlanSnapshot? Snapshot = new(Guid.NewGuid(), PlayOnLAN.Core.UpstreamAvailability.Connected, "original");
     public Action? AfterDisconnect, AfterConnect;
     public int DisconnectCalls, ConnectCalls;
@@ -1191,7 +1216,7 @@ sealed class FakeWlanTransport : PlayOnLAN.Core.IWlanTransitionTransport
     public PlayOnLAN.Core.WlanSnapshot? Capture() => CaptureCleanupFailure ? throw new PlayOnLAN.Core.UpstreamCleanupException() : Snapshot;
     public bool Disconnect(Guid interfaceId) { DisconnectCalls++; DisconnectedInterface = interfaceId; AfterDisconnect?.Invoke(); return !RejectDisconnect; }
     public bool Connect(Guid interfaceId, string profile) { ConnectCalls++; ConnectedInterface = interfaceId; ConnectedProfile = profile; if (RejectConnect) return false; AfterConnect?.Invoke(); return true; }
-    public void Emit(PlayOnLAN.Core.WlanEventKind kind, Guid? id = null) => Changed?.Invoke(id ?? Snapshot!.InterfaceId, kind);
+    public void Emit(PlayOnLAN.Core.WlanEventKind kind, Guid? id = null, string? profile = "original") => Changed?.Invoke(id ?? Snapshot!.InterfaceId, kind, profile);
     public Task CloseAsync() { Closed = true; return CloseFault ? Task.FromException(new InvalidOperationException()) : Task.CompletedTask; }
 }
 

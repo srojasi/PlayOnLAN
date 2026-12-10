@@ -36,6 +36,13 @@ static int Main(string[] args)
             IntPtr payload = System.Runtime.InteropServices.Marshal.AllocHGlobal(564);
             try
             {
+                System.Runtime.InteropServices.Marshal.Copy(new byte[564], 0, payload, 564);
+                byte[] profileBytes = System.Text.Encoding.Unicode.GetBytes("original\0ignored");
+                System.Runtime.InteropServices.Marshal.Copy(profileBytes, 0, IntPtr.Add(payload, 4), profileBytes.Length);
+                var readProfile = typeof(PlayOnLAN.Windows.UpstreamDiscovery).GetMethod("ReadFixedProfile", nested | System.Reflection.BindingFlags.Static)!;
+                Check((string?)readProfile.Invoke(null, new object[] { payload, 4 }) == "original");
+                for (int i = 0; i < 256; i++) System.Runtime.InteropServices.Marshal.WriteInt16(payload, 4 + i * 2, (short)'x');
+                Check(readProfile.Invoke(null, new object[] { payload, 4 }) is null);
                 System.Runtime.InteropServices.Marshal.WriteInt32(payload, 560, 0);
                 Check((PlayOnLAN.Core.WlanEventKind)classify.Invoke(null, new object[] { 10u, payload, 564u })! == PlayOnLAN.Core.WlanEventKind.ConnectionCompleted);
                 System.Runtime.InteropServices.Marshal.WriteInt32(payload, 560, 1);

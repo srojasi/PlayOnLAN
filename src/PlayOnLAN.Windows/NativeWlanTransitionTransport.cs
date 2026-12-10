@@ -43,7 +43,7 @@ public sealed class NativeWlanTransitionTransport : IWlanTransitionTransport
     private readonly NotificationCallback callback;
     private IntPtr handle;
     private int closed;
-    public event Action<Guid, WlanEventKind>? Changed;
+    public event Action<Guid, WlanEventKind, string?>? Changed;
 
     public NativeWlanTransitionTransport()
     {
@@ -74,9 +74,15 @@ public sealed class NativeWlanTransitionTransport : IWlanTransitionTransport
         // Ignore scan chatter; connection, interface and profile changes affect ownership.
         if (data.Code is not (9 or 10 or 11 or 13 or 14 or 15 or 16 or 20 or 21)) return;
         WlanEventKind kind;
-        try { kind = ClassifyNotification(data.Code, data.Data, data.DataSize); }
+        string? profile = null;
+        try
+        {
+            kind = ClassifyNotification(data.Code, data.Data, data.DataSize);
+            if (kind is WlanEventKind.ConnectionCompleted or WlanEventKind.Disconnected && data.Data != IntPtr.Zero && data.DataSize >= 516)
+                profile = UpstreamDiscovery.ReadFixedProfile(data.Data, 4);
+        }
         catch { kind = WlanEventKind.ConnectionFailed; }
-        try { Changed?.Invoke(data.InterfaceId, kind); } catch { }
+        try { Changed?.Invoke(data.InterfaceId, kind, profile); } catch { }
     }
     private static WlanEventKind ClassifyNotification(uint code, IntPtr data, uint dataSize)
     {
