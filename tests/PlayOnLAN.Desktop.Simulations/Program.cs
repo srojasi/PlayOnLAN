@@ -170,6 +170,15 @@ static int Main(string[] args)
         WaitUntil(() => failedAction.IsEnabled && failedDescription.Text.StartsWith("Could not prepare Gaming Mode", StringComparison.Ordinal));
         Check(!failedName.IsReadOnly && failedPassword.IsEnabled && failedPolicy.IsEnabled && !failedDescription.Text.Contains("private platform failure", StringComparison.Ordinal));
         failedPlatformWindow.Close();
+        var cleanupFailureWindow = new MainWindow((_, _) => synthetic,
+            () => new PlayOnLAN.Windows.StreamingHostSnapshot(Array.Empty<PlayOnLAN.Core.HostStatus>(), "Unknown"),
+            () => throw new PlayOnLAN.Core.UpstreamCleanupException());
+        var cleanupRefresh = Find<Button>(cleanupFailureWindow, "UpstreamRefresh");
+        var cleanupStatus = Find<TextBlock>(cleanupFailureWindow, "UpstreamStatusLabel");
+        Click(cleanupRefresh);
+        WaitUntil(() => cleanupRefresh.IsEnabled && cleanupStatus.Text.Contains("cleanup could not be confirmed", StringComparison.Ordinal));
+        Check(Find<Button>(cleanupFailureWindow, "ActionButton").IsEnabled);
+        cleanupFailureWindow.Close();
         var failedRestore = new DesktopUpstream { Restoration = PlayOnLAN.Core.UpstreamRestoration.Failed };
         failedRestore.Complete(PlayOnLAN.Core.UpstreamPreparation.Disconnected);
         var recoveryWindow = new MainWindow((_, _) => synthetic,

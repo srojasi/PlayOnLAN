@@ -163,6 +163,7 @@ public partial class MainWindow : Window
                 _ => "Upstream Wi-Fi (last refresh): unavailable or ambiguous"
             };
         }
+        catch (UpstreamCleanupException) { UpstreamStatusLabel.Text = "Upstream Wi-Fi observation cleanup could not be confirmed; restart PlayOnLAN if the problem persists."; }
         catch { UpstreamStatusLabel.Text = "Upstream Wi-Fi: unavailable or ambiguous"; }
         finally { UpstreamRefresh.IsEnabled = true; }
     }

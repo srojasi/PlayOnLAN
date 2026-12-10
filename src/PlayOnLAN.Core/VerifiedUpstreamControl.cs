@@ -96,6 +96,7 @@ public sealed class VerifiedUpstreamControl : IUpstreamControl
                 await current.Signal.WaitAsync(timer.Token).ConfigureAwait(false);
             }
         }
+        catch (UpstreamCleanupException) { return UpstreamPreparation.Uncertain; }
         catch (OperationCanceledException) { return requested ? UpstreamPreparation.Uncertain : UpstreamPreparation.Failed; }
         catch { return requested ? UpstreamPreparation.Uncertain : UpstreamPreparation.Failed; }
     }

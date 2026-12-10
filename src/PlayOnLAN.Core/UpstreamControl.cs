@@ -3,6 +3,12 @@ namespace PlayOnLAN.Core;
 public enum UpstreamPreparation { AlreadyOffline, Disconnected, Failed, Uncertain }
 public enum UpstreamRestoration { Restored, UserChangedNetwork, Failed }
 
+// An observational handle could not be closed; no network state is implied.
+public sealed class UpstreamCleanupException : Exception
+{
+    public UpstreamCleanupException() : base("WLAN observation cleanup could not be confirmed.") { }
+}
+
 // Implementations own a single verified association and must never infer ownership
 // from an accepted native call. Failed means no transition was initiated; Uncertain
 // means one may still be in flight and must be treated as requiring manual recovery.

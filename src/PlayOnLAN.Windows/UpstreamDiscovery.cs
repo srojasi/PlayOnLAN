@@ -56,6 +56,7 @@ public sealed class UpstreamDiscovery
         {
             if (WlanOpenHandle(2, IntPtr.Zero, out _, out handle) != 0 || WlanEnumInterfaces(handle, IntPtr.Zero, out list) != 0)
                 return null;
+            if (list == IntPtr.Zero) return null;
             int count = Marshal.ReadInt32(list);
             if (count is < 0 or > 256) return null;
             int size = Marshal.SizeOf<WlanInterface>();
@@ -89,7 +90,12 @@ public sealed class UpstreamDiscovery
         finally
         {
             if (list != IntPtr.Zero) WlanFreeMemory(list);
-            if (handle != IntPtr.Zero) WlanCloseHandle(handle, IntPtr.Zero);
+            if (handle != IntPtr.Zero)
+            {
+                try { if (WlanCloseHandle(handle, IntPtr.Zero) != 0) throw new UpstreamCleanupException(); }
+                catch (DllNotFoundException) { throw new UpstreamCleanupException(); }
+                catch (EntryPointNotFoundException) { throw new UpstreamCleanupException(); }
+            }
         }
     }
 

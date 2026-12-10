@@ -2,6 +2,23 @@ using PlayOnLAN.Poc;
 
 int passed = 0;
 int failed = 0;
+await Run("WLAN observation cleanup failure requires recovery before a disconnect", async () =>
+{
+    var native = new FakeWlanTransport { CaptureCleanupFailure = true };
+    var platform = new TestPlatform();
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    await engine.StartDedicatedAsync("Test", "12345678", new PlayOnLAN.Core.VerifiedUpstreamControl(native));
+    await WaitUntil(() => engine.State == PlayOnLAN.Core.SessionState.RecoveryRequired);
+    Check(native.DisconnectCalls == 0 && native.ConnectCalls == 0 && !platform.Started.Task.IsCompleted);
+});
+await Run("WLAN observation cleanup failure after a disconnect is uncertain", async () =>
+{
+    var native = new FakeWlanTransport();
+    var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native);
+    native.AfterDisconnect = () => { native.CaptureCleanupFailure = true; native.Emit(PlayOnLAN.Core.WlanEventKind.Disconnected); };
+    Check(await control.DisconnectAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamPreparation.Uncertain);
+    await control.CloseAsync();
+});
 await Run("stop during native control creation waits for safe cleanup", async () =>
 {
     using var release = new ManualResetEventSlim();
@@ -1081,8 +1098,9 @@ sealed class FakeWlanTransport : PlayOnLAN.Core.IWlanTransitionTransport
     public string? ConnectedProfile;
     public bool Closed;
     public bool CloseFault;
+    public bool CaptureCleanupFailure;
     public bool RejectDisconnect, RejectConnect;
-    public PlayOnLAN.Core.WlanSnapshot? Capture() => Snapshot;
+    public PlayOnLAN.Core.WlanSnapshot? Capture() => CaptureCleanupFailure ? throw new PlayOnLAN.Core.UpstreamCleanupException() : Snapshot;
     public bool Disconnect(Guid interfaceId) { DisconnectCalls++; DisconnectedInterface = interfaceId; AfterDisconnect?.Invoke(); return !RejectDisconnect; }
     public bool Connect(Guid interfaceId, string profile) { ConnectCalls++; ConnectedInterface = interfaceId; ConnectedProfile = profile; if (RejectConnect) return false; AfterConnect?.Invoke(); return true; }
     public void Emit(PlayOnLAN.Core.WlanEventKind kind, Guid? id = null) => Changed?.Invoke(id ?? Snapshot!.InterfaceId, kind);
