@@ -157,6 +157,19 @@ static int Main(string[] args)
         WaitUntil(() => presentationAction.IsEnabled && presentationNetwork.Text == "Not running");
         Check(presentationBand.Text == "Unknown");
         presentationWindow.Close();
+        var failedPlatformWindow = new MainWindow((_, _) => synthetic,
+            () => new PlayOnLAN.Windows.StreamingHostSnapshot(Array.Empty<PlayOnLAN.Core.HostStatus>(), "Unknown"),
+            () => new PlayOnLAN.Core.UpstreamObservation(PlayOnLAN.Core.UpstreamAvailability.Unavailable, null),
+            createSessionPlatform: isSimulation => { Check(isSimulation); throw new InvalidOperationException("private platform failure"); });
+        var failedAction = Find<Button>(failedPlatformWindow, "ActionButton");
+        var failedName = Find<TextBox>(failedPlatformWindow, "NetworkName");
+        var failedPassword = Find<PasswordBox>(failedPlatformWindow, "MaskedPassword");
+        var failedPolicy = Find<ComboBox>(failedPlatformWindow, "ConnectionPolicy");
+        var failedDescription = Find<TextBlock>(failedPlatformWindow, "StateDescription");
+        Click(failedAction);
+        WaitUntil(() => failedAction.IsEnabled && failedDescription.Text.StartsWith("Could not prepare Gaming Mode", StringComparison.Ordinal));
+        Check(!failedName.IsReadOnly && failedPassword.IsEnabled && failedPolicy.IsEnabled && !failedDescription.Text.Contains("private platform failure", StringComparison.Ordinal));
+        failedPlatformWindow.Close();
         var failedRestore = new DesktopUpstream { Restoration = PlayOnLAN.Core.UpstreamRestoration.Failed };
         failedRestore.Complete(PlayOnLAN.Core.UpstreamPreparation.Disconnected);
         var recoveryWindow = new MainWindow((_, _) => synthetic,

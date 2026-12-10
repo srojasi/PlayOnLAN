@@ -19,16 +19,18 @@ public partial class MainWindow : Window
     private readonly Func<StreamingHostSnapshot> captureHosts;
     private readonly Func<UpstreamObservation> captureUpstream;
     private readonly Func<bool, IUpstreamControl> createUpstreamControl;
+    private readonly Func<bool, ISessionPlatform> createSessionPlatform;
 
     public MainWindow() : this((endpoints, token) => new WirelessDiagnostics().Capture(endpoints, token)) { }
     public MainWindow(Func<IReadOnlyList<string>, CancellationToken, WirelessSnapshot> captureDiagnostics)
         : this(captureDiagnostics, () => new StreamingHostDiscovery().Capture(), () => new UpstreamDiscovery().Capture()) { }
-    public MainWindow(Func<IReadOnlyList<string>, CancellationToken, WirelessSnapshot> captureDiagnostics, Func<StreamingHostSnapshot> captureHosts, Func<UpstreamObservation> captureUpstream, Func<bool, IUpstreamControl>? createUpstreamControl = null)
+    public MainWindow(Func<IReadOnlyList<string>, CancellationToken, WirelessSnapshot> captureDiagnostics, Func<StreamingHostSnapshot> captureHosts, Func<UpstreamObservation> captureUpstream, Func<bool, IUpstreamControl>? createUpstreamControl = null, Func<bool, ISessionPlatform>? createSessionPlatform = null)
     {
         this.captureDiagnostics = captureDiagnostics;
         this.captureHosts = captureHosts;
         this.captureUpstream = captureUpstream;
         this.createUpstreamControl = createUpstreamControl ?? (isSimulation => isSimulation ? new SimulatedUpstreamControl() : new VerifiedUpstreamControl(new NativeWlanTransitionTransport()));
+        this.createSessionPlatform = createSessionPlatform ?? (isSimulation => isSimulation ? new SimulatedSessionPlatform() : new WindowsSessionPlatform());
         InitializeComponent();
         MaskedPassword.Password = Credentials.Generate(true);
     }
@@ -53,7 +55,7 @@ public partial class MainWindow : Window
                 UpstreamStatusLabel.Text = "Upstream Wi-Fi: refresh for current status";
                 SetEditingEnabled(false);
                 simulated = RealMode.IsChecked != true;
-                ISessionPlatform platform = simulated ? new SimulatedSessionPlatform() : new WindowsSessionPlatform();
+                ISessionPlatform platform = createSessionPlatform(simulated);
                 session = new SessionEngine(platform);
                 var current = session;
                 int displayPending = 0;
@@ -92,6 +94,11 @@ public partial class MainWindow : Window
         catch (Exception error)
         {
             if (session is not null) await StopSessionAsync();
+            if (session is null)
+            {
+                RealMode.IsEnabled = true;
+                SetEditingEnabled(true);
+            }
             StateDescription.Text = $"Could not prepare Gaming Mode ({error.GetType().Name}). Check Wi-Fi in Windows Settings or use Keep Internet Connection.";
             ActionButton.IsEnabled = !closing && session is null;
             return;
