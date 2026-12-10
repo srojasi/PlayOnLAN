@@ -41,13 +41,14 @@ static int Main(string[] args)
         catch (OperationCanceledException) { }
         DesktopUpstream? dedicated = null;
         bool delayDedicated = true;
+        var preparationResult = PlayOnLAN.Core.UpstreamPreparation.AlreadyOffline;
         bool blockFactory = false;
         using var factoryEntered = new ManualResetEventSlim();
         using var factoryContinue = new ManualResetEventSlim();
         var window = new MainWindow((_, _) => throw new System.IO.IOException("private diagnostic failure"), () => new PlayOnLAN.Windows.StreamingHostSnapshot(
             new[] { new PlayOnLAN.Core.HostStatus(PlayOnLAN.Core.HostKind.Apollo, PlayOnLAN.Core.HostPresence.Running, "test-version") }, "Unknown"),
             () => new PlayOnLAN.Core.UpstreamObservation(PlayOnLAN.Core.UpstreamAvailability.Connected, "Synthetic profile"),
-            isSimulation => { Check(isSimulation); if (blockFactory) { factoryEntered.Set(); if (!factoryContinue.Wait(TimeSpan.FromSeconds(3))) throw new TimeoutException(); } dedicated = new DesktopUpstream(); if (!delayDedicated) dedicated.Complete(); return dedicated; });
+            isSimulation => { Check(isSimulation); if (blockFactory) { factoryEntered.Set(); if (!factoryContinue.Wait(TimeSpan.FromSeconds(3))) throw new TimeoutException(); } dedicated = new DesktopUpstream(); if (!delayDedicated) dedicated.Complete(preparationResult); return dedicated; });
         var mode = Find<CheckBox>(window, "RealMode");
         var name = Find<TextBox>(window, "NetworkName");
         var masked = Find<PasswordBox>(window, "MaskedPassword");
@@ -113,6 +114,12 @@ static int Main(string[] args)
             Click(action);
             WaitUntil(() => action.IsEnabled && policy.IsEnabled && network.Text == "Not running");
         }
+        preparationResult = PlayOnLAN.Core.UpstreamPreparation.Failed;
+        Click(action);
+        var description = Find<TextBlock>(window, "StateDescription");
+        WaitUntil(() => policy.IsEnabled && description.Text.Contains("Could not safely prepare Wi-Fi", StringComparison.Ordinal));
+        Check(action.IsEnabled && network.Text == "Not running");
+        preparationResult = PlayOnLAN.Core.UpstreamPreparation.AlreadyOffline;
         bool windowClosed = false;
         window.Closed += (_, _) => windowClosed = true;
         blockFactory = true;
@@ -143,7 +150,26 @@ static int Main(string[] args)
         WaitUntil(() => presentationAction.IsEnabled && presentationNetwork.Text == "Not running");
         Check(presentationBand.Text == "Unknown");
         presentationWindow.Close();
-        Console.WriteLine("PASS desktop simulation: policy, preparation cancellation, host and diagnostic binding, credential locking, reveal and repeated sessions");
+        var failedRestore = new DesktopUpstream { Restoration = PlayOnLAN.Core.UpstreamRestoration.Failed };
+        failedRestore.Complete(PlayOnLAN.Core.UpstreamPreparation.Disconnected);
+        var recoveryWindow = new MainWindow((_, _) => synthetic,
+            () => new PlayOnLAN.Windows.StreamingHostSnapshot(Array.Empty<PlayOnLAN.Core.HostStatus>(), "Unknown"),
+            () => new PlayOnLAN.Core.UpstreamObservation(PlayOnLAN.Core.UpstreamAvailability.Unavailable, null),
+            isSimulation => { Check(isSimulation); return failedRestore; });
+        var recoveryPolicy = Find<ComboBox>(recoveryWindow, "ConnectionPolicy");
+        var recoveryAction = Find<Button>(recoveryWindow, "ActionButton");
+        var recoveryNetwork = Find<TextBlock>(recoveryWindow, "NetworkStatus");
+        var recoveryState = Find<TextBlock>(recoveryWindow, "StateLabel");
+        var recoveryDetails = Find<TextBlock>(recoveryWindow, "PreparationStatus");
+        recoveryPolicy.SelectedIndex = 1;
+        Click(recoveryAction);
+        WaitUntil(() => recoveryNetwork.Text == "Active");
+        Click(recoveryAction);
+        WaitUntil(() => recoveryState.Text.StartsWith("Recovery required", StringComparison.Ordinal));
+        Check(!recoveryPolicy.IsEnabled && !recoveryAction.IsEnabled && recoveryDetails.Text.Contains("restoration failed", StringComparison.Ordinal));
+        // The never-shown simulation window has no native resources after shutdown.
+        // Avoid opening its interactive recovery message during an automated test.
+        Console.WriteLine("PASS desktop simulation: policy, cancellation, failure and recovery, host and diagnostic binding, credential locking, reveal and repeated sessions");
         return 0;
     }
     catch (Exception error)
@@ -158,9 +184,10 @@ sealed class DesktopUpstream : PlayOnLAN.Core.IUpstreamControl
     private readonly TaskCompletionSource<PlayOnLAN.Core.UpstreamPreparation> pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public volatile bool Entered;
     public int Restores;
+    public PlayOnLAN.Core.UpstreamRestoration Restoration = PlayOnLAN.Core.UpstreamRestoration.Restored;
     public Task<PlayOnLAN.Core.UpstreamPreparation> DisconnectAsync(CancellationToken cancellationToken) { Entered = true; return pending.Task; }
-    public Task<PlayOnLAN.Core.UpstreamRestoration> RestoreAsync(CancellationToken cancellationToken) { Restores++; return Task.FromResult(PlayOnLAN.Core.UpstreamRestoration.Restored); }
-    public void Complete() => pending.TrySetResult(PlayOnLAN.Core.UpstreamPreparation.AlreadyOffline);
+    public Task<PlayOnLAN.Core.UpstreamRestoration> RestoreAsync(CancellationToken cancellationToken) { Restores++; return Task.FromResult(Restoration); }
+    public void Complete(PlayOnLAN.Core.UpstreamPreparation result = PlayOnLAN.Core.UpstreamPreparation.AlreadyOffline) => pending.TrySetResult(result);
 }
 static int RunMemoryProbe()
 {

@@ -2,6 +2,34 @@ using PlayOnLAN.Poc;
 
 int passed = 0;
 int failed = 0;
+await Run("rejected disconnect with changed association requires recovery", async () =>
+{
+    var native = new FakeWlanTransport { RejectDisconnect = true };
+    native.AfterDisconnect = () => { native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null }; native.Emit(PlayOnLAN.Core.WlanEventKind.Disconnected); };
+    var platform = new TestPlatform();
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    await engine.StartDedicatedAsync("Test", "12345678", new PlayOnLAN.Core.VerifiedUpstreamControl(native));
+    await WaitUntil(() => engine.State == PlayOnLAN.Core.SessionState.RecoveryRequired);
+    Check(!platform.Started.Task.IsCompleted && native.ConnectCalls == 0);
+});
+await Run("different connection after accepted restore requires recovery", async () =>
+{
+    var native = new FakeWlanTransport();
+    var platform = new TestPlatform();
+    var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native, TimeSpan.FromSeconds(1));
+    native.AfterDisconnect = () => { native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null }; native.Emit(PlayOnLAN.Core.WlanEventKind.Disconnected); };
+    native.AfterConnect = () =>
+    {
+        native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionStarted);
+        native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Connected, Profile = "different" };
+        native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionCompleted);
+    };
+    var engine = new PlayOnLAN.Core.SessionEngine(platform, TimeSpan.FromSeconds(1));
+    await engine.StartDedicatedAsync("Test", "12345678", control);
+    await platform.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    Check(await engine.StopAsync() == PlayOnLAN.Core.SessionShutdown.RecoveryRequired);
+    Check(engine.State == PlayOnLAN.Core.SessionState.RecoveryRequired && native.ConnectCalls == 1);
+});
 await Run("profile changes during a reconnect require recovery", async () =>
 {
     var native = new FakeWlanTransport();
@@ -996,7 +1024,7 @@ sealed class FakeWlanTransport : PlayOnLAN.Core.IWlanTransitionTransport
     public bool CloseFault;
     public bool RejectDisconnect, RejectConnect;
     public PlayOnLAN.Core.WlanSnapshot? Capture() => Snapshot;
-    public bool Disconnect(Guid interfaceId) { DisconnectCalls++; DisconnectedInterface = interfaceId; if (RejectDisconnect) return false; AfterDisconnect?.Invoke(); return true; }
+    public bool Disconnect(Guid interfaceId) { DisconnectCalls++; DisconnectedInterface = interfaceId; AfterDisconnect?.Invoke(); return !RejectDisconnect; }
     public bool Connect(Guid interfaceId, string profile) { ConnectCalls++; ConnectedInterface = interfaceId; ConnectedProfile = profile; if (RejectConnect) return false; AfterConnect?.Invoke(); return true; }
     public void Emit(PlayOnLAN.Core.WlanEventKind kind, Guid? id = null) => Changed?.Invoke(id ?? Snapshot!.InterfaceId, kind);
     public Task CloseAsync() { Closed = true; return CloseFault ? Task.FromException(new InvalidOperationException()) : Task.CompletedTask; }

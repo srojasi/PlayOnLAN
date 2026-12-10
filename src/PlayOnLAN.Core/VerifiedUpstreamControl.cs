@@ -62,7 +62,16 @@ public sealed class VerifiedUpstreamControl : IUpstreamControl
             cancellationToken.ThrowIfCancellationRequested();
             originalProfile = snapshot.Profile;
             requested = true;
-            if (!transport.Disconnect(snapshot.InterfaceId)) return UpstreamPreparation.Failed;
+            if (!transport.Disconnect(snapshot.InterfaceId))
+            {
+                // A rejected call does not establish that the association is still
+                // unchanged. Verify it before allowing a normal-mode result.
+                var rejected = ReadMarks();
+                var current = transport.Capture();
+                var verified = ReadMarks();
+                return rejected.Version == marks.Version && verified.Version == rejected.Version && current == snapshot
+                    ? UpstreamPreparation.Failed : UpstreamPreparation.Uncertain;
+            }
             // Once Windows accepts a disconnect it cannot be cancelled. Continue
             // observing it after Stop so the engine can restore an owned change.
             using var timer = new CancellationTokenSource(deadline);
@@ -118,7 +127,9 @@ public sealed class VerifiedUpstreamControl : IUpstreamControl
                 var next = ReadMarks();
                 if (current.Version != next.Version) continue;
                 if (observed is null || observed.InterfaceId != tracked || next.Removals != ownedRemovals || next.ProfileChanges != ownedProfileChanges) return UpstreamRestoration.Failed;
-                if (observed.Availability == UpstreamAvailability.Connected && !string.Equals(observed.Profile, originalProfile, StringComparison.Ordinal)) return UpstreamRestoration.UserChangedNetwork;
+                // A different connection after our request does not prove Windows
+                // has finished that request. Do not report confirmed restoration.
+                if (observed.Availability == UpstreamAvailability.Connected && !string.Equals(observed.Profile, originalProfile, StringComparison.Ordinal)) return UpstreamRestoration.Failed;
                 if (observed.Availability == UpstreamAvailability.Connected && next.Completions > after.Completions) return UpstreamRestoration.Restored;
                 if (next.Failures > after.Failures) return UpstreamRestoration.Failed;
                 await current.Signal.WaitAsync(timer.Token).ConfigureAwait(false);
