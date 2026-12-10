@@ -12,6 +12,8 @@ Native Wi-Fi connection requests complete asynchronously; accepted requests do n
 
 There is no documented atomic compare-and-disconnect or compare-and-connect operation. A connection initiated by Windows or the user in the small interval between the final observation and a native request can race that request despite the notification checks. The result must be treated as a remaining limitation, not a guarantee of atomic protection. Restoration never changes a profile or reads its password. If the original network is unavailable, the adapter disappears, or the app exits unexpectedly, inspect the access point and reconnect the desired network manually in Windows Settings. A crash or forced termination cannot run automatic cleanup; no background recovery service is installed.
 
+The owner explicitly accepts this residual race for automatic Dedicated Gaming restoration. Preservation of user-initiated network changes is best effort, using the existing ownership, notification and profile-change checks. The race is not a development blocker; physical validation remains the owner's responsibility before integration.
+
 The documented alternatives reviewed do not remove that race:
 
 | API | Relevant behavior | Limitation for this workflow |
@@ -24,7 +26,7 @@ Sources: [WLAN connection attributes](https://learn.microsoft.com/en-us/windows/
 
 ## Owner acceptance checklist
 
-After reviewing the draft and the race limitation above, the owner can validate on the reference hardware:
+The owner can validate on the reference hardware before integration:
 
 1. Run a simulated session under each policy; check credential locking, password reveal, stop and a second session.
 2. With upstream Wi-Fi connected, choose Dedicated Gaming, start the real session, authenticate the client and stream. Stop with the client connected; verify AP shutdown and restoration of the original profile. Repeat a session and verify client reconnection.
