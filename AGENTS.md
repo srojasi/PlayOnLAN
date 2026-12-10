@@ -8,6 +8,10 @@ Background targets: CPU <=0.1%, private working set preferably <=50 MB, private 
 
 Read-only discovery and source editing are allowed. Local builds/tests may use existing trusted dependencies without installation or external access. Explicit approval is required before starting/stopping an AP, disconnecting Wi-Fi, changing profiles, adapter settings, firewall, registry, security settings, installing packages/tooling, elevation, intensive network tests, modifying streaming software or publishing. Keep evidence and limitations accurate.
 
+PlayOnLAN is privacy-first in every mode and in diagnostics: never request location permission, access geographic location, scan nearby Wi-Fi networks, collect BSSIDs, add telemetry or external data collection, or alter Windows privacy settings. Do not invoke location-sensitive APIs as a workaround. If a safe upstream restoration identity cannot be established without them, leave the connection unchanged and explain the manual offline alternative.
+
+The owner accepts automatic upstream restoration for Dedicated Gaming despite the residual Native Wi-Fi race between the final observation and the connection request. Preserve user-initiated network changes on a best-effort basis; do not claim an atomic guarantee. Retain the existing ownership, notification and profile-change checks, bounded operations and conservative recovery behavior. This acceptance does not authorize real network operations during development.
+
 The approved visual references are [design system](docs/design/DESIGN_SYSTEM.md), [normal mode](docs/design/reference-normal-mode.png), [gaming mode](docs/design/reference-gaming-mode.png), and [interactive prototype](docs/design/prototype.html). Preserve these originals. The normal screenshot is the primary visual reference; its values and the prototype's gaming details are simulated. Recreate the design with accessible native WPF controls and static vectors when the networking gates permit GUI work. Never embed HTML or screenshots in the application. Record justified visual deviations and keep implementation screenshots separate.
 
 ## Git workflow
