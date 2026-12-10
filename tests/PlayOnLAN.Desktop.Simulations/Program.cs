@@ -35,6 +35,9 @@ static int Main(string[] args)
         }
         // No window is shown and RealMode is left unchecked throughout.
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+        var localPathCheck = typeof(PlayOnLAN.Windows.StreamingHostDiscovery).GetMethod("IsLocalNonReparsePath", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        Check(!(bool)localPathCheck.Invoke(null, new object[] { @"\\example.invalid\share\sunshine.exe" })!);
+        Check(!(bool)localPathCheck.Invoke(null, new object[] { @"relative\sunshine.exe" })!);
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         try { new PlayOnLAN.Windows.WirelessDiagnostics().Capture(Array.Empty<string>(), cancelled.Token); throw new InvalidOperationException("Cancellation ignored"); }
@@ -46,7 +49,8 @@ static int Main(string[] args)
         using var factoryEntered = new ManualResetEventSlim();
         using var factoryContinue = new ManualResetEventSlim();
         var window = new MainWindow((_, _) => throw new System.IO.IOException("private diagnostic failure"), () => new PlayOnLAN.Windows.StreamingHostSnapshot(
-            new[] { new PlayOnLAN.Core.HostStatus(PlayOnLAN.Core.HostKind.Apollo, PlayOnLAN.Core.HostPresence.Running, "test-version") }, "Unknown", true),
+            new[] { new PlayOnLAN.Core.HostStatus(PlayOnLAN.Core.HostKind.Apollo, PlayOnLAN.Core.HostPresence.Running, "test-version") }, "Unknown", true,
+            new[] { new PlayOnLAN.Core.DeclaredRunningHost(PlayOnLAN.Core.HostKind.Apollo, "test-version") }),
             () => new PlayOnLAN.Core.UpstreamObservation(PlayOnLAN.Core.UpstreamAvailability.Connected, "Synthetic profile"),
             isSimulation => { Check(isSimulation); if (blockFactory) { factoryEntered.Set(); if (!factoryContinue.Wait(TimeSpan.FromSeconds(3))) throw new TimeoutException(); } dedicated = new DesktopUpstream(); if (!delayDedicated) dedicated.Complete(preparationResult); return dedicated; });
         var mode = Find<CheckBox>(window, "RealMode");
@@ -67,6 +71,7 @@ static int Main(string[] args)
         WaitUntil(() => hostRefresh.IsEnabled && hostStatus.Text.Contains("Apollo location: running", StringComparison.Ordinal));
         Check(hostStatus.Text.Contains("readiness and streaming: unknown", StringComparison.Ordinal));
         Check(hostStatus.Text.Contains("outside those locations", StringComparison.Ordinal));
+        Check(hostStatus.Text.Contains("metadata declares Apollo (test-version); publisher identity is unverified", StringComparison.Ordinal));
         var upstreamRefresh = Find<Button>(window, "UpstreamRefresh");
         var upstreamStatus = Find<TextBlock>(window, "UpstreamStatusLabel");
         Click(upstreamRefresh);

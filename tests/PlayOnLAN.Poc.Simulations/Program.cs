@@ -2,6 +2,14 @@ using PlayOnLAN.Poc;
 
 int passed = 0;
 int failed = 0;
+await Run("host product metadata is treated as a declaration only", () =>
+{
+    Check(PlayOnLAN.Core.StreamingHostInterpretation.DeclaredProduct(" Apollo ") == PlayOnLAN.Core.HostKind.Apollo);
+    Check(PlayOnLAN.Core.StreamingHostInterpretation.DeclaredProduct("SUNSHINE") == PlayOnLAN.Core.HostKind.Sunshine);
+    Check(PlayOnLAN.Core.StreamingHostInterpretation.DeclaredProduct("Apollo-compatible") is null);
+    Check(PlayOnLAN.Core.StreamingHostInterpretation.DeclaredProduct(null) is null);
+    return Task.CompletedTask;
+});
 await Run("unfinished connection attempt is not reported as restored", async () =>
 {
     var native = new FakeWlanTransport();

@@ -4,7 +4,7 @@ using PlayOnLAN.Core;
 
 namespace PlayOnLAN.Windows;
 
-public sealed record StreamingHostSnapshot(IReadOnlyList<HostStatus> Hosts, string SharedServiceState, bool OtherNamedProcessRunning = false);
+public sealed record StreamingHostSnapshot(IReadOnlyList<HostStatus> Hosts, string SharedServiceState, bool OtherNamedProcessRunning = false, IReadOnlyList<DeclaredRunningHost>? DeclaredRunningHosts = null);
 
 public sealed class StreamingHostDiscovery
 {
@@ -24,21 +24,56 @@ public sealed class StreamingHostDiscovery
                 finally { process.Dispose(); }
             }
         }
+        var declared = new List<DeclaredRunningHost>();
+        foreach (string path in paths.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (!IsLocalNonReparsePath(path)) continue;
+                var info = FileVersionInfo.GetVersionInfo(path);
+                if (StreamingHostInterpretation.DeclaredProduct(info.ProductName) is { } kind)
+                {
+                    var observation = new DeclaredRunningHost(kind, info.FileVersion);
+                    if (!declared.Contains(observation)) declared.Add(observation);
+                }
+            }
+            catch { /* A running process may exit or deny access during refresh. */ }
+        }
         string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         if (string.IsNullOrWhiteSpace(programFiles) || !Path.IsPathFullyQualified(programFiles))
-            return new(new[] { new HostStatus(HostKind.Apollo, HostPresence.IdentityUnavailable, null), new HostStatus(HostKind.Sunshine, HostPresence.IdentityUnavailable, null) }, ReadSharedService());
+            return new(new[] { new HostStatus(HostKind.Apollo, HostPresence.IdentityUnavailable, null), new HostStatus(HostKind.Sunshine, HostPresence.IdentityUnavailable, null) }, ReadSharedService(), false, declared);
         var hosts = new List<HostStatus>();
         var expectedPaths = new List<string>();
         foreach (var item in new[] { (HostKind.Apollo, "Apollo"), (HostKind.Sunshine, "Sunshine") })
         {
             string path = Path.Combine(programFiles, item.Item2, "Sunshine.exe");
             expectedPaths.Add(path);
-            bool exists = File.Exists(path);
+            bool exists = IsLocalNonReparsePath(path);
             string? version = null;
             if (exists) { try { version = FileVersionInfo.GetVersionInfo(path).FileVersion; } catch { } }
             hosts.Add(StreamingHostInterpretation.Interpret(new(item.Item1, path, exists, version, paths)));
         }
-        return new(hosts, ReadSharedService(), StreamingHostInterpretation.HasUnmatchedProcess(paths, expectedPaths));
+        return new(hosts, ReadSharedService(), StreamingHostInterpretation.HasUnmatchedProcess(paths, expectedPaths), declared);
+    }
+
+    // Do not open a remote executable or traverse a link while collecting metadata.
+    private static bool IsLocalNonReparsePath(string path)
+    {
+        try
+        {
+            if (!Path.IsPathFullyQualified(path)) return false;
+            string? root = Path.GetPathRoot(path);
+            if (string.IsNullOrEmpty(root) || root.StartsWith(@"\\", StringComparison.Ordinal) || new DriveInfo(root).DriveType != DriveType.Fixed) return false;
+            string current = root;
+            foreach (string part in path[root.Length..].Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (part is "." or "..") return false;
+                current = Path.Combine(current, part);
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return false;
+            }
+            return true;
+        }
+        catch { return false; }
     }
 #pragma warning disable SYSLIB1054
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr OpenSCManager(string? machine, string? database, uint access);
