@@ -49,6 +49,36 @@ static int Main(string[] args)
                 Check((PlayOnLAN.Core.WlanEventKind)classify.Invoke(null, new object[] { 10u, payload, 564u })! == PlayOnLAN.Core.WlanEventKind.ConnectionFailed);
                 Check((PlayOnLAN.Core.WlanEventKind)classify.Invoke(null, new object[] { 10u, payload, 563u })! == PlayOnLAN.Core.WlanEventKind.ConnectionFailed);
                 Check((PlayOnLAN.Core.WlanEventKind)classify.Invoke(null, new object[] { 11u, IntPtr.Zero, 0u })! == PlayOnLAN.Core.WlanEventKind.ConnectionAttemptFailed);
+
+                // Exercise the callback bridge without invoking the native constructor.
+                var transport = (PlayOnLAN.Windows.NativeWlanTransitionTransport)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(transportType);
+                var events = new List<(Guid Id, PlayOnLAN.Core.WlanEventKind Kind, string? Profile)>();
+                transport.Changed += (id, kind, profile) => events.Add((id, kind, profile));
+                var callback = transportType.GetMethod("OnNotification", nested | System.Reflection.BindingFlags.Instance)!;
+                object packet = Activator.CreateInstance(notification)!;
+                Guid adapterId = Guid.NewGuid();
+                notification.GetField("Source")!.SetValue(packet, 8u);
+                notification.GetField("InterfaceId")!.SetValue(packet, adapterId);
+                notification.GetField("Data")!.SetValue(packet, payload);
+                notification.GetField("DataSize")!.SetValue(packet, 564u);
+                System.Runtime.InteropServices.Marshal.Copy(new byte[564], 0, payload, 564);
+                System.Runtime.InteropServices.Marshal.Copy(profileBytes, 0, IntPtr.Add(payload, 4), profileBytes.Length);
+                notification.GetField("Code")!.SetValue(packet, 21u);
+                callback.Invoke(transport, new object[] { packet, IntPtr.Zero });
+                Check(events.Count == 1 && events[0] == (adapterId, PlayOnLAN.Core.WlanEventKind.Disconnected, "original"));
+                notification.GetField("Code")!.SetValue(packet, 10u);
+                callback.Invoke(transport, new object[] { packet, IntPtr.Zero });
+                Check(events.Count == 2 && events[1] == (adapterId, PlayOnLAN.Core.WlanEventKind.ConnectionCompleted, "original"));
+                System.Runtime.InteropServices.Marshal.WriteInt32(payload, 560, 1);
+                callback.Invoke(transport, new object[] { packet, IntPtr.Zero });
+                Check(events.Count == 3 && events[2] == (adapterId, PlayOnLAN.Core.WlanEventKind.ConnectionFailed, null));
+                notification.GetField("Code")!.SetValue(packet, 21u);
+                notification.GetField("DataSize")!.SetValue(packet, 0u);
+                callback.Invoke(transport, new object[] { packet, IntPtr.Zero });
+                Check(events.Count == 4 && events[3] == (adapterId, PlayOnLAN.Core.WlanEventKind.Disconnected, null));
+                notification.GetField("Source")!.SetValue(packet, 16u);
+                callback.Invoke(transport, new object[] { packet, IntPtr.Zero });
+                Check(events.Count == 4);
             }
             finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(payload); }
         }
@@ -228,7 +258,7 @@ static int Main(string[] args)
         Check(!recoveryPolicy.IsEnabled && !recoveryAction.IsEnabled && recoveryDetails.Text.Contains("restoration failed", StringComparison.Ordinal));
         // The never-shown simulation window has no native resources after shutdown.
         // Avoid opening its interactive recovery message during an automated test.
-        Console.WriteLine("PASS desktop simulation: policy, cancellation, failure and recovery, host and diagnostic binding, credential locking, reveal and repeated sessions");
+        Console.WriteLine("PASS desktop simulation: WLAN callback decoding, policy, cancellation, failure and recovery, host and diagnostic binding, credential locking, reveal and repeated sessions");
         return 0;
     }
     catch (Exception error)
