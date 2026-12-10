@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using PlayOnLAN.Core;
 
@@ -8,6 +9,9 @@ namespace PlayOnLAN.Windows;
 // Notification callbacks do not call WLAN APIs or block on the UI.
 public sealed class NativeWlanTransitionTransport : IWlanTransitionTransport
 {
+    // If both native unregister and close fail, Windows may still invoke the
+    // callback. Keep its delegate alive until process exit and report recovery.
+    private static readonly ConcurrentBag<NativeWlanTransitionTransport> FailedCleanup = new();
     [StructLayout(LayoutKind.Sequential)]
     private struct NotificationData
     {
@@ -85,10 +89,18 @@ public sealed class NativeWlanTransitionTransport : IWlanTransitionTransport
     public Task CloseAsync() => Task.Run(() =>
     {
         if (Interlocked.Exchange(ref closed, 1) != 0) return;
-        uint unregister = WlanRegisterNotification(handle, 0, false, null, IntPtr.Zero, IntPtr.Zero, out _);
-        uint close = WlanCloseHandle(handle, IntPtr.Zero);
-        GC.KeepAlive(callback);
-        handle = IntPtr.Zero;
+        uint unregister = uint.MaxValue, close = uint.MaxValue;
+        try { unregister = WlanRegisterNotification(handle, 0, false, null, IntPtr.Zero, IntPtr.Zero, out _); }
+        finally
+        {
+            try { close = WlanCloseHandle(handle, IntPtr.Zero); }
+            finally
+            {
+                if (unregister != 0 && close != 0) FailedCleanup.Add(this);
+                if (close == 0) handle = IntPtr.Zero;
+                GC.KeepAlive(callback);
+            }
+        }
         if (unregister != 0 || close != 0) throw new Win32Exception((int)(unregister != 0 ? unregister : close));
     });
 }
