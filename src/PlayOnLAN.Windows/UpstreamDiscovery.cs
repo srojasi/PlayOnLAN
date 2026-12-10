@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using PlayOnLAN.Core;
+using Windows.Networking.Connectivity;
 
 namespace PlayOnLAN.Windows;
 
@@ -35,7 +36,6 @@ public sealed class UpstreamDiscovery
     [DllImport("wlanapi.dll")] private static extern uint WlanOpenHandle(uint version, IntPtr reserved, out uint negotiated, out IntPtr handle);
     [DllImport("wlanapi.dll")] private static extern uint WlanCloseHandle(IntPtr handle, IntPtr reserved);
     [DllImport("wlanapi.dll")] private static extern uint WlanEnumInterfaces(IntPtr handle, IntPtr reserved, out IntPtr list);
-    [DllImport("wlanapi.dll")] private static extern uint WlanQueryInterface(IntPtr handle, ref Guid id, int opcode, IntPtr reserved, out uint size, out IntPtr data, out int valueType);
     [DllImport("wlanapi.dll")] private static extern void WlanFreeMemory(IntPtr memory);
     [DllImport("iphlpapi.dll")] private static extern uint GetIfEntry2(IntPtr row);
 #pragma warning restore SYSLIB1054
@@ -43,11 +43,14 @@ public sealed class UpstreamDiscovery
     public UpstreamObservation Capture()
     {
         var snapshot = CapturePhysical();
-        return snapshot is null ? new(UpstreamAvailability.Unavailable, null) : new(snapshot.Availability, snapshot.Profile);
+        if (snapshot is null) return new(UpstreamAvailability.Unavailable, null);
+        string? ssid = snapshot.Availability == UpstreamAvailability.Connected ? TryGetConnectedSsid(snapshot.InterfaceId) : null;
+        return new(snapshot.Availability, null, ssid);
     }
 
-    // A transition is permitted only with exactly one identifiable physical WLAN
-    // interface. Multiple interfaces can be reported offline without selecting one.
+    // Interface state alone never establishes the current saved WLAN profile.
+    // Connected snapshots intentionally have a null profile, so the existing
+    // transition controller will not disconnect or guess a restoration profile.
     internal WlanSnapshot? CapturePhysical()
     {
         var candidates = new List<WlanSnapshot>();
@@ -66,22 +69,7 @@ public sealed class UpstreamDiscovery
                 bool? physical = IsHardwareInterface(info.Id);
                 if (physical is null) return null;
                 if (!physical.Value) continue;
-                if (info.State == 4) { candidates.Add(new(info.Id, UpstreamAvailability.Offline, null)); continue; }
-                if (info.State != 1) { candidates.Add(new(info.Id, UpstreamAvailability.Unavailable, null)); continue; }
-                Guid id = info.Id;
-                IntPtr data = IntPtr.Zero;
-                try
-                {
-                    uint result = WlanQueryInterface(handle, ref id, 7, IntPtr.Zero, out uint bytes, out data, out _);
-                    if (result != 0 || data == IntPtr.Zero || bytes < 560 || Marshal.ReadInt32(data, 0) != 1 || Marshal.ReadInt32(data, 4) != 0 || Marshal.ReadInt32(data, 556) != 1)
-                    {
-                        candidates.Add(new(info.Id, UpstreamAvailability.Unavailable, null));
-                        continue;
-                    }
-                    string? profile = ReadFixedProfile(data, 8);
-                    candidates.Add(new(info.Id, string.IsNullOrWhiteSpace(profile) ? UpstreamAvailability.Unavailable : UpstreamAvailability.Connected, profile));
-                }
-                finally { if (data != IntPtr.Zero) WlanFreeMemory(data); }
+                candidates.Add(UpstreamInterpretation.FromInterfaceState(info.Id, info.State));
             }
             return UpstreamInterpretation.SelectPhysical(candidates);
         }
@@ -97,6 +85,21 @@ public sealed class UpstreamDiscovery
                 catch (EntryPointNotFoundException) { throw new UpstreamCleanupException(); }
             }
         }
+    }
+
+    // Optional display only. Never use a WinRT profile name or SSID as a
+    // WlanConnect profile identity: the APIs do not establish that equivalence.
+    private static string? TryGetConnectedSsid(Guid interfaceId)
+    {
+        return UpstreamInterpretation.ReadOptionalSsid(() =>
+        {
+            var profiles = NetworkInformation.GetConnectionProfiles().ToArray();
+            var candidates = profiles.Select(profile => new ConnectionProfileCandidate(
+                profile.NetworkAdapter?.NetworkAdapterId ?? Guid.Empty, profile.IsWlanConnectionProfile,
+                profile.GetNetworkConnectivityLevel() != NetworkConnectivityLevel.None)).ToArray();
+            int? match = UpstreamInterpretation.SelectConnectedProfile(interfaceId, candidates);
+            return match is null ? null : profiles[match.Value].WlanConnectionProfileDetails?.GetConnectedSsid();
+        });
     }
 
     // The containing native structure must already be checked for offset + 512 bytes.

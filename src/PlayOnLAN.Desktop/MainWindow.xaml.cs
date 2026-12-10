@@ -85,7 +85,7 @@ public partial class MainWindow : Window
                 if (productMode && RealMode.IsChecked == true)
                 {
                     string policy = ConnectionPolicy.SelectedIndex == 1
-                        ? "Dedicated Gaming will temporarily disconnect the current upstream Wi-Fi and attempt to restore it afterward."
+                        ? "Dedicated Gaming requires upstream Wi-Fi to be disconnected manually before starting. Reconnect it manually afterward."
                         : "Your existing upstream connection will be preserved; internet access is not shared with the client.";
                     bool confirmed = confirmRealStart?.Invoke(policy) ?? System.Windows.MessageBox.Show(this, $"Start a real Wi-Fi Direct network?\n\n{policy}", "Start Gaming Mode", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
                     if (!confirmed) { ActionButton.IsEnabled = true; UpdateTray(); return; }
@@ -106,8 +106,8 @@ public partial class MainWindow : Window
                     {
                         Interlocked.Exchange(ref displayPending, 0);
                         if (!ReferenceEquals(session, current)) return;
+                        if (current.State == SessionState.Normal) { _ = StopSessionAsync(); return; }
                         Display();
-                        if (current.State == SessionState.Normal) _ = StopSessionAsync();
                     });
                 };
                 current.Changed += sessionChanged;
@@ -202,7 +202,7 @@ public partial class MainWindow : Window
             var result = await Task.Run(captureUpstream);
             UpstreamStatusLabel.Text = result.Availability switch
             {
-                UpstreamAvailability.Connected => $"Upstream Wi-Fi profile (last refresh): {result.Profile}",
+                UpstreamAvailability.Connected => result.Ssid is null ? "Upstream Wi-Fi (last refresh): connected; SSID unavailable" : $"Upstream Wi-Fi SSID (last refresh): {result.Ssid}",
                 UpstreamAvailability.Offline => "Upstream Wi-Fi (last refresh): offline",
                 _ => "Upstream Wi-Fi (last refresh): unavailable or ambiguous"
             };
@@ -279,6 +279,11 @@ public partial class MainWindow : Window
         var presentation = SessionPresentation.From(state, session.PublisherStatus, session.PublisherError, session.LocalEndpoints);
         StateLabel.Text = $"{presentation.State}{(simulated ? " (simulated)" : "")}";
         StateDescription.Text = presentation.Description;
+        if (state == SessionState.Stopping && session.NetworkStatus == "Upstream Wi-Fi requires manual preparation")
+        {
+            StateLabel.Text = "Dedicated Gaming not started";
+            StateDescription.Text = "Disconnect Wi-Fi manually in Windows and retry, or select Keep Internet Connection. PlayOnLAN did not change Wi-Fi.";
+        }
         LinkLabel.Text = presentation.Link;
         LinkLabel.Foreground = state == SessionState.ClientConnected ? (System.Windows.Media.Brush)FindResource("Accent") : (System.Windows.Media.Brush)FindResource("Muted");
         StateLabel.Foreground = state == SessionState.RecoveryRequired ? System.Windows.Media.Brushes.Salmon : System.Windows.Media.Brushes.White;
@@ -314,8 +319,8 @@ public partial class MainWindow : Window
         RealMode.IsEnabled = true;
         SetEditingEnabled(true);
         StateLabel.Text = "Normal mode";
-        StateDescription.Text = current.NetworkStatus == "Could not disconnect upstream Wi-Fi"
-            ? "Could not safely prepare Wi-Fi. Check Windows Wi-Fi settings or use Keep Internet Connection."
+        StateDescription.Text = current.NetworkStatus == "Upstream Wi-Fi requires manual preparation"
+            ? "Disconnect Wi-Fi manually in Windows and retry, or select Keep Internet Connection. PlayOnLAN did not change Wi-Fi."
             : "Session stopped.";
         LinkLabel.Text = "Disconnected";
         LinkLabel.Foreground = (System.Windows.Media.Brush)FindResource("Muted");

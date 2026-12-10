@@ -14,6 +14,12 @@ static int Main(string[] args)
         if (args.Length == 1 && args[0] == "--memory-probe") return RunMemoryProbe();
         if (args.Length == 2 && args[0] == "--capture") return CaptureSimulation(args[1]);
         if (args.Length == 2 && args[0] == "--layout") return VerifyLayout(args[1]);
+        if (args.Length == 1 && args[0] == "--privacy-observation")
+        {
+            var observation = new PlayOnLAN.Windows.UpstreamDiscovery().Capture();
+            Console.WriteLine($"Read-only upstream state: {observation.Availability}; connected SSID: {(observation.Ssid is null ? "unavailable" : "available")}; restoration identity: unavailable");
+            return 0;
+        }
         if (args.Length == 1 && args[0] == "--read-only-diagnostics")
         {
             var snapshot = new PlayOnLAN.Windows.WirelessDiagnostics().Capture(Array.Empty<string>(), CancellationToken.None);
@@ -104,7 +110,7 @@ static int Main(string[] args)
         var window = new MainWindow((_, _) => throw new System.IO.IOException("private diagnostic failure"), () => new PlayOnLAN.Windows.StreamingHostSnapshot(
             new[] { new PlayOnLAN.Core.HostStatus(PlayOnLAN.Core.HostKind.Apollo, PlayOnLAN.Core.HostPresence.Running, "test-version") }, "Unknown", true,
             new[] { new PlayOnLAN.Core.DeclaredRunningHost(PlayOnLAN.Core.HostKind.Apollo, "test-version") }),
-            () => new PlayOnLAN.Core.UpstreamObservation(PlayOnLAN.Core.UpstreamAvailability.Connected, "Synthetic profile"),
+            () => new PlayOnLAN.Core.UpstreamObservation(PlayOnLAN.Core.UpstreamAvailability.Connected, null, "Synthetic network"),
             isSimulation => { Check(isSimulation); if (blockFactory) { factoryEntered.Set(); if (!factoryContinue.Wait(TimeSpan.FromSeconds(3))) throw new TimeoutException(); } dedicated = new DesktopUpstream(); if (!delayDedicated) dedicated.Complete(preparationResult); return dedicated; });
         var mode = Find<CheckBox>(window, "RealMode");
         var name = Find<TextBox>(window, "NetworkName");
@@ -140,7 +146,7 @@ static int Main(string[] args)
         var upstreamRefresh = Find<Button>(window, "UpstreamRefresh");
         var upstreamStatus = Find<TextBlock>(window, "UpstreamStatusLabel");
         Click(upstreamRefresh);
-        WaitUntil(() => upstreamRefresh.IsEnabled && upstreamStatus.Text.Contains("Synthetic profile", StringComparison.Ordinal));
+        WaitUntil(() => upstreamRefresh.IsEnabled && upstreamStatus.Text.Contains("Synthetic network", StringComparison.Ordinal));
         Check(mode.IsChecked != true && masked.Password.Length == 8);
         name.Text = "Simulation Test";
         masked.Password = "TestPassword9";
@@ -193,8 +199,12 @@ static int Main(string[] args)
         preparationResult = PlayOnLAN.Core.UpstreamPreparation.Failed;
         Click(action);
         var description = Find<TextBlock>(window, "StateDescription");
-        WaitUntil(() => policy.IsEnabled && description.Text.Contains("Could not safely prepare Wi-Fi", StringComparison.Ordinal));
+        WaitUntil(() => policy.IsEnabled && description.Text.Contains("Disconnect Wi-Fi manually", StringComparison.Ordinal));
         Check(action.IsEnabled && network.Text == "Not running");
+        bool failedMessageDrained = false;
+        window.Dispatcher.BeginInvoke(() => failedMessageDrained = true);
+        WaitUntil(() => failedMessageDrained);
+        Check(description.Text.Contains("Disconnect Wi-Fi manually", StringComparison.Ordinal) && policy.SelectedIndex == 1);
         preparationResult = PlayOnLAN.Core.UpstreamPreparation.AlreadyOffline;
         bool windowClosed = false;
         window.Closed += (_, _) => windowClosed = true;
@@ -453,6 +463,7 @@ static int VerifyLayout(string directory)
         ("connected", "Client connected (simulated)", "Network publisher is active.", "Network preparation/restoration: Upstream Wi-Fi disconnected"),
         ("stopping", "Stopping network (simulated)", "Network publisher is active.", "Network preparation/restoration: Upstream Wi-Fi disconnected"),
         ("restoring", "Stopping network (simulated)", "Network publisher has stopped.", "Network preparation/restoration: Restoring upstream Wi-Fi"),
+        ("manual", "Dedicated Gaming not started", "Disconnect Wi-Fi manually in Windows and retry, or select Keep Internet Connection. PlayOnLAN did not change Wi-Fi.", "Network preparation/restoration: Upstream Wi-Fi requires manual preparation"),
         ("recovery", "Recovery required (simulated)", "The network stopped unexpectedly or cleanup could not be confirmed. Check Wi-Fi in Windows Settings.", "Network preparation/restoration: Upstream restoration uncertain; reconnect manually")
     };
     System.Windows.Media.Visual root = window;
