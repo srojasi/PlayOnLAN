@@ -20,6 +20,12 @@ static int Main(string[] args)
             Console.WriteLine($"Read-only upstream state: {observation.Availability}; connected SSID: {(observation.Ssid is null ? "unavailable" : "available")}; restoration identity: unavailable");
             return 0;
         }
+        if (args.Length == 1 && args[0] == "--saved-profile-observation")
+        {
+            var profiles = new PlayOnLAN.Windows.UpstreamDiscovery().GetSavedProfiles();
+            Console.WriteLine($"Read-only saved profile inventory available: {profiles.Count} entries across {profiles.Select(p => p.InterfaceId).Distinct().Count()} physical interfaces; names omitted.");
+            return 0;
+        }
         if (args.Length == 1 && args[0] == "--read-only-diagnostics")
         {
             var snapshot = new PlayOnLAN.Windows.WirelessDiagnostics().Capture(Array.Empty<string>(), CancellationToken.None);
@@ -35,6 +41,8 @@ static int Main(string[] args)
             var notification = transportType.GetNestedType("NotificationData", nested)!;
             var parameters = transportType.GetNestedType("ConnectionParameters", nested)!;
             var row = typeof(PlayOnLAN.Windows.UpstreamDiscovery).GetNestedType("InterfaceRowPrefix", nested)!;
+            var savedProfile = typeof(PlayOnLAN.Windows.UpstreamDiscovery).GetNestedType("WlanProfile", nested)!;
+            Check(System.Runtime.InteropServices.Marshal.SizeOf(savedProfile) == 516);
             Check(System.Runtime.InteropServices.Marshal.SizeOf(notification) == 40);
             Check(System.Runtime.InteropServices.Marshal.OffsetOf(notification, "Data").ToInt32() == 32);
             Check(System.Runtime.InteropServices.Marshal.SizeOf(parameters) == 40);
@@ -207,6 +215,18 @@ static int Main(string[] args)
         Check(description.Text.Contains("Disconnect Wi-Fi manually", StringComparison.Ordinal) && policy.SelectedIndex == 1);
         Check(Find<TextBlock>(window, "ModeLabel").Text.Contains("SIMULATION", StringComparison.Ordinal));
         preparationResult = PlayOnLAN.Core.UpstreamPreparation.AlreadyOffline;
+        var profileRefresh = Find<Button>(window, "RefreshSavedProfiles");
+        var savedProfiles = Find<ComboBox>(window, "SavedProfiles");
+        Click(profileRefresh);
+        WaitUntil(() => profileRefresh.IsEnabled && savedProfiles.Items.Count == 1);
+        Check(((PlayOnLAN.Windows.SavedWlanProfile)savedProfiles.Items[0]).ProfileName == "Simulated profile");
+        savedProfiles.SelectedIndex = 0;
+        Click(action);
+        WaitUntil(() => network.Text == "Active");
+        Check(!savedProfiles.IsEnabled && !profileRefresh.IsEnabled);
+        Click(action);
+        WaitUntil(() => action.IsEnabled && savedProfiles.IsEnabled && profileRefresh.IsEnabled);
+        savedProfiles.SelectedIndex = -1;
         bool windowClosed = false;
         window.Closed += (_, _) => windowClosed = true;
         blockFactory = true;

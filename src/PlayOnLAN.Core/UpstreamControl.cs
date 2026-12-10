@@ -28,6 +28,9 @@ public interface IWlanTransitionTransport
     // Profile is provided only for notifications that can confirm a transition.
     event Action<Guid, WlanEventKind, string?>? Changed;
     WlanSnapshot? Capture();
+    // A selected destination is meaningful only while it remains a saved profile
+    // on the explicitly selected physical interface. Never inspect its XML.
+    bool HasProfile(Guid interfaceId, string profile) => false;
     bool Disconnect(Guid interfaceId);
     bool Connect(Guid interfaceId, string profile);
     Task CloseAsync();
