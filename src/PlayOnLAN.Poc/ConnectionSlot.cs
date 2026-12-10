@@ -99,7 +99,7 @@ internal sealed class ConnectionSlot
     public async Task<bool> WaitForCleanupAsync(TimeSpan timeout)
     {
         Stop();
-        if (await Task.WhenAny(drained.Task, Task.Delay(timeout)).ConfigureAwait(false) != drained.Task) return false;
+        if (!await PublisherCoordinator.CompletesWithinAsync(drained.Task, timeout).ConfigureAwait(false)) return false;
         lock (sync) return !cleanupFailed;
     }
 
