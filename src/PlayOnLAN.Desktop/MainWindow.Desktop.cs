@@ -2,6 +2,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using PlayOnLAN.Core;
 using Forms = System.Windows.Forms;
 
 namespace PlayOnLAN.Desktop;
@@ -57,6 +58,30 @@ public partial class MainWindow
     private void OnSettings(object sender, RoutedEventArgs e) => Navigate(1);
     private void OnDiagnostics(object sender, RoutedEventArgs e) => Navigate(2);
     private void OnCopyPassword(object sender, RoutedEventArgs e) => CopyText(MaskedPassword.Password);
+    private static bool IsQrAvailable(SessionEngine? current) => current is not null
+        && current.PublisherStatus == PublisherStatus.Started
+        && current.State is SessionState.WaitingForClient or SessionState.ClientConnected
+        && current.Password is not null;
+    private void OnWifiQr(object sender, RoutedEventArgs e)
+    {
+        var current = session;
+        if (!IsQrAvailable(current)) return;
+        if (qrWindow is not null) { qrWindow.Activate(); return; }
+        string ssid = current!.Ssid;
+        string? password = current.Password;
+        if (password is null) return;
+        try
+        {
+            var image = WifiQrCode.CreateImage(ssid, password);
+            if (!ReferenceEquals(session, current) || !IsQrAvailable(current) || current.Ssid != ssid || current.Password != password) return;
+            var dialog = new WifiQrWindow(ssid, image, simulated) { Owner = this };
+            qrWindow = dialog;
+            dialog.Closed += (_, _) => { if (ReferenceEquals(qrWindow, dialog)) qrWindow = null; };
+            dialog.Show();
+        }
+        catch (Exception) { CloseQrWindow(); ValidationMessage.Text = "Could not create the Wi-Fi QR code. Use the password to connect."; }
+    }
+    private void CloseQrWindow() { var dialog = qrWindow; qrWindow = null; dialog?.Close(); }
     private void OnCopyIp(object sender, RoutedEventArgs e) { if (HostIp.Text != "Unknown") CopyText(HostIp.Text); }
     private void CopyText(string value)
     {

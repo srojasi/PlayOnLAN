@@ -86,6 +86,7 @@ static int Main(string[] args)
         }
         // No window is shown and RealMode is left unchecked throughout.
         RunSettingsTests();
+        RunQrTests();
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
         var localPathCheck = typeof(PlayOnLAN.Windows.StreamingHostDiscovery).GetMethod("IsLocalNonReparsePath", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
         Check(!(bool)localPathCheck.Invoke(null, new object[] { @"\\example.invalid\share\sunshine.exe" })!);
@@ -111,6 +112,8 @@ static int Main(string[] args)
         var visible = Find<TextBox>(window, "VisiblePassword");
         var reveal = Find<Button>(window, "RevealButton");
         var action = Find<Button>(window, "ActionButton");
+        var qrButton = Find<Button>(window, "WifiQrButton");
+        Check(!qrButton.IsEnabled);
         var network = Find<TextBlock>(window, "NetworkStatus");
         var refresh = Find<Button>(window, "DiagnosticsRefresh");
         var diagnosticText = Find<TextBlock>(window, "DiagnosticsText");
@@ -147,6 +150,7 @@ static int Main(string[] args)
             Click(action);
             Check(name.IsReadOnly && !masked.IsEnabled && visible.IsReadOnly && reveal.IsEnabled && !mode.IsEnabled);
             WaitUntil(() => network.Text == "Active");
+            Check(qrButton.IsEnabled);
             Click(Find<Button>(window, "CopyPasswordButton"));
             Check(copied == "TestPassword9");
             if (i == 0)
@@ -164,11 +168,13 @@ static int Main(string[] args)
             Check(masked.IsEnabled && !visible.IsReadOnly && mode.IsEnabled);
             Check(name.Text == "Simulation Test" && masked.Password == "TestPassword9");
             Check(network.Text == "Not running");
+            Check(!qrButton.IsEnabled);
         }
         policy.SelectedIndex = 1;
         Click(action);
         WaitUntil(() => dedicated is not null && dedicated.Entered && action.IsEnabled);
         Check(!policy.IsEnabled && name.IsReadOnly && !masked.IsEnabled && reveal.IsEnabled);
+        Check(!qrButton.IsEnabled);
         Click(action);
         dedicated!.Complete();
         WaitUntil(() => action.IsEnabled && policy.IsEnabled && !name.IsReadOnly);
@@ -353,6 +359,33 @@ static void RunSettingsTests()
         Console.WriteLine("PASS desktop settings: isolated defaults, roundtrip, opt-in, forget, corruption and protection failure");
     }
     finally { if (System.IO.Directory.Exists(directory)) System.IO.Directory.Delete(directory, true); }
+}
+static void RunQrTests()
+{
+    const string ssid = "测试\";,:\\Net";
+    const string password = "p\"\\;,:word9";
+    string payload = WifiQrCode.CreatePayload(ssid, password);
+    Check(payload == "WIFI:T:WPA;S:测试\\\"\\;\\,\\:\\\\Net;P:p\\\"\\\\\\;\\,\\:word9;;");
+    Check(WifiQrCode.CreatePayload("ABCD", "12345678") == "WIFI:T:WPA;S:\"ABCD\";P:\"12345678\";;");
+    Check(WifiQrCode.CreatePayload("ABCD", password).StartsWith("WIFI:T:WPA;S:\"ABCD\";", StringComparison.Ordinal));
+    try { WifiQrCode.CreatePayload("", password); throw new InvalidOperationException("Invalid SSID accepted"); } catch (ArgumentException) { }
+    try { WifiQrCode.CreatePayload("Test", "short"); throw new InvalidOperationException("Invalid password accepted"); } catch (ArgumentException) { }
+    var image = WifiQrCode.CreateImage(ssid, password);
+    Check(image.PixelWidth > 0 && image.PixelWidth == image.PixelHeight);
+    var pixels = new System.Windows.Media.Imaging.FormatConvertedBitmap(image, System.Windows.Media.PixelFormats.Bgra32, null, 0);
+    var bytes = new byte[pixels.PixelWidth * pixels.PixelHeight * 4];
+    pixels.CopyPixels(bytes, pixels.PixelWidth * 4, 0);
+    Check(bytes[0] == 255 && bytes[1] == 255 && bytes[2] == 255);
+    const int quietPixels = 32; // Four QR modules at eight pixels per module.
+    for (int y = 0; y < pixels.PixelHeight; y++)
+        for (int x = 0; x < pixels.PixelWidth; x++)
+            if (x < quietPixels || y < quietPixels || x >= pixels.PixelWidth - quietPixels || y >= pixels.PixelHeight - quietPixels)
+            {
+                int pixel = (y * pixels.PixelWidth + x) * 4;
+                Check(bytes[pixel] == 255 && bytes[pixel + 1] == 255 && bytes[pixel + 2] == 255);
+            }
+    Check(Enumerable.Range(0, pixels.PixelWidth * pixels.PixelHeight).Any(i => bytes[i * 4] == 0 && bytes[i * 4 + 1] == 0 && bytes[i * 4 + 2] == 0));
+    Console.WriteLine("PASS Wi-Fi QR: Unicode, reserved characters, hexadecimal fields, invalid settings and in-memory black/white image");
 }
 sealed class FailingProtector : IPasswordProtector
 {
@@ -539,6 +572,19 @@ static int CaptureSimulation(string directory)
     Click(Find<Button>(window, "HomeNavigation"));
     Click(Find<Button>(window, "ActionButton"));
     WaitUntil(() => Find<TextBlock>(window, "NetworkStatus").Text == "Active");
+    var qrButton = Find<Button>(window, "WifiQrButton");
+    Check(qrButton.IsEnabled);
+    var qrField = typeof(MainWindow).GetField("qrWindow", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+    Check(qrField.GetValue(window) is null);
+    Click(qrButton);
+    var qrDialog = (WifiQrWindow)qrField.GetValue(window)!;
+    Check(qrDialog.IsVisible && ((TextBlock)qrDialog.FindName("SimulationLabel")).Visibility == Visibility.Visible);
+    Check(((TextBlock)qrDialog.FindName("NetworkLabel")).Text == Find<TextBox>(window, "NetworkName").Text);
+    var escape = new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, PresentationSource.FromVisual(qrDialog), Environment.TickCount, System.Windows.Input.Key.Escape) { RoutedEvent = System.Windows.Input.Keyboard.KeyDownEvent };
+    qrDialog.RaiseEvent(escape);
+    Check(qrField.GetValue(window) is null && ((Image)qrDialog.FindName("QrImage")).Source is null);
+    Click(qrButton);
+    qrDialog = (WifiQrWindow)qrField.GetValue(window)!;
     Capture("waiting");
     Find<ComboBox>(window, "CloseBehavior").SelectedIndex = 1;
     window.Close();
@@ -548,12 +594,19 @@ static int CaptureSimulation(string directory)
     Check(window.IsVisible);
     notify.ContextMenuStrip.Items[2].PerformClick();
     WaitUntil(() => Find<TextBlock>(window, "NetworkStatus").Text == "Not running");
+    Check(qrField.GetValue(window) is null && ((Image)qrDialog.FindName("QrImage")).Source is null && !qrButton.IsEnabled);
+    Find<TextBox>(window, "NetworkName").Text = "Second synthetic network";
+    Find<PasswordBox>(window, "MaskedPassword").Password = "AnotherTest9";
     notify.ContextMenuStrip.Items[2].PerformClick();
     WaitUntil(() => Find<TextBlock>(window, "NetworkStatus").Text == "Active");
+    Click(qrButton);
+    var secondQr = (WifiQrWindow)qrField.GetValue(window)!;
+    Check(!ReferenceEquals(secondQr, qrDialog) && ((TextBlock)secondQr.FindName("NetworkLabel")).Text == "Second synthetic network");
     bool closed = false;
     window.Closed += (_, _) => closed = true;
     notify.ContextMenuStrip.Items[3].PerformClick();
     WaitUntil(() => closed);
+    Check(qrField.GetValue(window) is null && ((Image)secondQr.FindName("QrImage")).Source is null);
     var fake = new VisualPlatform();
     window = new MainWindow((_, _) => throw new InvalidOperationException(),
         () => new PlayOnLAN.Windows.StreamingHostSnapshot(Array.Empty<PlayOnLAN.Core.HostStatus>(), "Unknown"),
@@ -564,6 +617,9 @@ static int CaptureSimulation(string directory)
     WaitUntil(() => Find<TextBlock>(window, "NetworkStatus").Text == "Active");
     fake.Connect();
     WaitUntil(() => Find<TextBlock>(window, "ClientCount").Text == "1 connected");
+    qrButton = Find<Button>(window, "WifiQrButton");
+    Click(qrButton);
+    var abortQr = (WifiQrWindow)qrField.GetValue(window)!;
     string? copiedEndpoint = null;
     typeof(MainWindow).GetField("copyToClipboard", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(window, (Action<string>)(value => copiedEndpoint = value));
     Click(Find<Button>(window, "CopyIpButton"));
@@ -571,6 +627,7 @@ static int CaptureSimulation(string directory)
     Capture("connected");
     fake.Abort();
     WaitUntil(() => Find<TextBlock>(window, "StateLabel").Text.StartsWith("Recovery required", StringComparison.Ordinal));
+    Check(qrField.GetValue(window) is null && ((Image)abortQr.FindName("QrImage")).Source is null && !qrButton.IsEnabled);
     Capture("recovery");
     // A deliberately failed synthetic publisher has no native resource; avoid an interactive recovery dialog.
     typeof(MainWindow).GetField("allowClose", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(window, true);

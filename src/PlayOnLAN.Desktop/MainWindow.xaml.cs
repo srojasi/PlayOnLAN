@@ -34,6 +34,7 @@ public partial class MainWindow : Window
     private Forms.ToolStripMenuItem? trayStatus;
     private Mutex? sessionMutex;
     private bool exiting;
+    private WifiQrWindow? qrWindow;
 
     public MainWindow() : this((endpoints, token) => new WirelessDiagnostics().Capture(endpoints, token)) { }
     public MainWindow(bool simulation) : this()
@@ -289,12 +290,17 @@ public partial class MainWindow : Window
         ActionButton.Background = (System.Windows.Media.Brush)FindResource(state == SessionState.Normal ? "Accent" : "Surface");
         ActionButton.Foreground = state == SessionState.Normal ? System.Windows.Media.Brushes.Black : System.Windows.Media.Brushes.White;
         if (state == SessionState.RecoveryRequired) ActionButton.IsEnabled = false;
+        bool qrAvailable = IsQrAvailable(session);
+        WifiQrButton.IsEnabled = qrAvailable;
+        if (!qrAvailable) CloseQrWindow();
         UpdateTray();
     }
     private async Task StopSessionAsync()
     {
         if (session is null) return;
         var current = session;
+        WifiQrButton.IsEnabled = false;
+        CloseQrWindow();
         ClearDiagnostics();
         var outcome = await current.StopAsync();
         if (outcome == SessionShutdown.RecoveryRequired) { Display(); return; }
@@ -322,6 +328,7 @@ public partial class MainWindow : Window
         ActionButton.Background = (System.Windows.Media.Brush)FindResource("Accent");
         ActionButton.Foreground = System.Windows.Media.Brushes.Black;
         ActionButton.IsEnabled = !closing;
+        WifiQrButton.IsEnabled = false;
         UpdateTray();
     }
     protected override async void OnClosing(CancelEventArgs e)
@@ -337,6 +344,7 @@ public partial class MainWindow : Window
             }
         }
         diagnosticsCancellation?.Cancel();
+        CloseQrWindow();
         if (session is not null && !allowClose)
         {
             e.Cancel = true;
