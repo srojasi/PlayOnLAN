@@ -216,7 +216,7 @@ public sealed class SessionEngine
                 lock (gate) networkStatus = result switch
                 {
                     UpstreamRestoration.Restored => "Upstream Wi-Fi restored",
-                    UpstreamRestoration.UserChangedNetwork => "A changed connection or connection attempt was left unchanged",
+                    UpstreamRestoration.UserChangedNetwork => "A network or profile change was left unchanged",
                     _ => "Upstream restoration failed; reconnect manually"
                 };
                 if (result == UpstreamRestoration.Failed) outcome = ShutdownOutcome.RecoveryRequired;

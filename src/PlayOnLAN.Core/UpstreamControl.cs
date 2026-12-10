@@ -13,7 +13,7 @@ public interface IUpstreamControl
     Task CloseAsync() => Task.CompletedTask;
 }
 
-public enum WlanEventKind { Other, ConnectionStarted, ConnectionCompleted, ConnectionFailed, Disconnected, InterfaceRemoved }
+public enum WlanEventKind { Other, ConnectionStarted, ConnectionCompleted, ConnectionFailed, Disconnected, InterfaceRemoved, ProfileChanged }
 public sealed record WlanSnapshot(Guid InterfaceId, UpstreamAvailability Availability, string? Profile);
 
 // The native transport is replaceable so the real transition logic is exercised in simulation.

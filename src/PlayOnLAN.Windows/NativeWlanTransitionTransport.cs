@@ -61,15 +61,15 @@ public sealed class NativeWlanTransitionTransport : IWlanTransitionTransport
     private void OnNotification(ref NotificationData data, IntPtr context)
     {
         if (data.Source != 8) return;
-        // Ignore scan and profile chatter; only transitions and interface changes
-        // can affect ownership. This keeps stable sessions free of scan activity.
-        if (data.Code is not (9 or 10 or 11 or 13 or 14 or 20 or 21)) return;
+        // Ignore scan chatter; connection, interface and profile changes affect ownership.
+        if (data.Code is not (9 or 10 or 11 or 13 or 14 or 15 or 16 or 20 or 21)) return;
         var kind = data.Code switch
         {
             9 => WlanEventKind.ConnectionStarted,
             10 => WlanEventKind.ConnectionCompleted,
             11 => WlanEventKind.ConnectionFailed,
             14 => WlanEventKind.InterfaceRemoved,
+            15 or 16 => WlanEventKind.ProfileChanged,
             21 => WlanEventKind.Disconnected,
             _ => WlanEventKind.Other
         };
