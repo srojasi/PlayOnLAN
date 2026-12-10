@@ -205,6 +205,7 @@ static int Main(string[] args)
         window.Dispatcher.BeginInvoke(() => failedMessageDrained = true);
         WaitUntil(() => failedMessageDrained);
         Check(description.Text.Contains("Disconnect Wi-Fi manually", StringComparison.Ordinal) && policy.SelectedIndex == 1);
+        Check(Find<TextBlock>(window, "ModeLabel").Text.Contains("SIMULATION", StringComparison.Ordinal));
         preparationResult = PlayOnLAN.Core.UpstreamPreparation.AlreadyOffline;
         bool windowClosed = false;
         window.Closed += (_, _) => windowClosed = true;

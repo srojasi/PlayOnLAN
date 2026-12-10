@@ -315,6 +315,7 @@ public partial class MainWindow : Window
         sessionChanged = null;
         session = null;
         ReleaseSessionOwnership();
+        ModeLabel.Text = simulated ? "SIMULATION - NO NETWORK CHANGES" : productMode ? "" : "REAL MODE - NO ACTIVE SESSION";
         UpstreamStatusLabel.Text = "Upstream Wi-Fi: refresh for current status";
         RealMode.IsEnabled = true;
         SetEditingEnabled(true);
