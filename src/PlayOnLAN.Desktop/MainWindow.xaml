@@ -1,6 +1,45 @@
-<Window x:Class="PlayOnLAN.Desktop.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="PlayOnLAN" Width="590" Height="780" MinWidth="440" MinHeight="520" Background="#111318" Foreground="#F4F4F5" FontFamily="Segoe UI" Icon="Assets/playonlan.ico" WindowStartupLocation="CenterScreen">
+<Window x:Class="PlayOnLAN.Desktop.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="PlayOnLAN" Width="590" Height="780" MinWidth="520" MinHeight="750" Background="#111318" Foreground="#F4F4F5" FontFamily="Segoe UI" Icon="Assets/playonlan.ico" WindowStartupLocation="CenterScreen">
  <Window.Resources>
   <SolidColorBrush x:Key="Surface" Color="#1B1E25"/><SolidColorBrush x:Key="Muted" Color="#9CA3AF"/><SolidColorBrush x:Key="Accent" Color="#A3E635"/>
+  <Style x:Key="ScrollPageButton" TargetType="RepeatButton"><Setter Property="Focusable" Value="False"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></Setter.Value></Setter></Style>
+  <Style x:Key="ScrollThumb" TargetType="Thumb">
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Thumb">
+    <Grid Background="Transparent"><Border x:Name="ThumbVisual" Width="7" HorizontalAlignment="Center" CornerRadius="4" Background="#4B5563"/></Grid>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ThumbVisual" Property="Background" Value="#6B7280"/></Trigger>
+     <Trigger Property="IsDragging" Value="True"><Setter TargetName="ThumbVisual" Property="Background" Value="#A3E635"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="HorizontalScrollThumb" TargetType="Thumb" BasedOn="{StaticResource ScrollThumb}">
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Thumb">
+    <Grid Background="Transparent"><Border x:Name="ThumbVisual" Height="7" VerticalAlignment="Center" CornerRadius="4" Background="#4B5563"/></Grid>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ThumbVisual" Property="Background" Value="#6B7280"/></Trigger>
+     <Trigger Property="IsDragging" Value="True"><Setter TargetName="ThumbVisual" Property="Background" Value="#A3E635"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="ScrollBar">
+   <Setter Property="Width" Value="18"/><Setter Property="Background" Value="Transparent"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+    <Grid Background="{TemplateBinding Background}"><Track x:Name="PART_Track" IsDirectionReversed="True">
+     <Track.DecreaseRepeatButton><RepeatButton x:Name="PageBack" Command="ScrollBar.PageUpCommand" Style="{StaticResource ScrollPageButton}"/></Track.DecreaseRepeatButton>
+     <Track.Thumb><Thumb x:Name="ScrollThumbControl" Style="{StaticResource ScrollThumb}" MinHeight="24"/></Track.Thumb>
+     <Track.IncreaseRepeatButton><RepeatButton x:Name="PageForward" Command="ScrollBar.PageDownCommand" Style="{StaticResource ScrollPageButton}"/></Track.IncreaseRepeatButton>
+    </Track></Grid>
+    <ControlTemplate.Triggers><Trigger Property="Orientation" Value="Horizontal"><Setter Property="Width" Value="Auto"/><Setter Property="Height" Value="18"/><Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/><Setter TargetName="PageBack" Property="Command" Value="ScrollBar.PageLeftCommand"/><Setter TargetName="PageForward" Property="Command" Value="ScrollBar.PageRightCommand"/><Setter TargetName="ScrollThumbControl" Property="Style" Value="{StaticResource HorizontalScrollThumb}"/><Setter TargetName="ScrollThumbControl" Property="MinHeight" Value="0"/><Setter TargetName="ScrollThumbControl" Property="MinWidth" Value="24"/></Trigger></ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="PageScrollViewer" TargetType="ScrollViewer">
+   <Setter Property="VerticalScrollBarVisibility" Value="Auto"/><Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollViewer">
+    <Grid Background="Transparent">
+     <ScrollContentPresenter x:Name="PART_ScrollContentPresenter" Margin="0,0,18,0" CanContentScroll="{TemplateBinding CanContentScroll}"/>
+     <ScrollBar x:Name="PART_VerticalScrollBar" HorizontalAlignment="Right" Orientation="Vertical" Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}" Maximum="{TemplateBinding ScrollableHeight}" ViewportSize="{TemplateBinding ViewportHeight}" Value="{Binding VerticalOffset, RelativeSource={RelativeSource TemplatedParent}, Mode=OneWay}" AutomationProperties.Name="Page vertical scroll bar"/>
+    </Grid>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
   <Style TargetType="TextBlock"><Setter Property="Foreground" Value="#F3F6EF"/></Style>
   <Style TargetType="Button"><Setter Property="Foreground" Value="#EAF0E6"/><Setter Property="Background" Value="#293329"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="12,8"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border x:Name="bg" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bg" Property="Opacity" Value="0.85"/></Trigger><Trigger Property="IsEnabled" Value="False"><Setter TargetName="bg" Property="Opacity" Value="0.5"/></Trigger><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="bg" Property="BorderBrush" Value="#A3E635"/><Setter TargetName="bg" Property="BorderThickness" Value="1"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
   <Style TargetType="TextBox"><Setter Property="Background" Value="#111711"/><Setter Property="Foreground" Value="#F3F6EF"/><Setter Property="CaretBrush" Value="#A3E635"/><Setter Property="BorderBrush" Value="#40503D"/><Setter Property="Padding" Value="8,7"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox"><Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="6"><ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"/></Border></ControlTemplate></Setter.Value></Setter></Style>
@@ -13,13 +52,13 @@
  </Window.Resources>
  <Grid Margin="20,16">
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <Grid Margin="0,0,0,14"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+  <Grid x:Name="HeaderPanel" Margin="0,0,0,14"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <Grid Width="38" Height="38" Margin="0,0,10,0"><Border Background="#A3E635" CornerRadius="9"/><Viewbox Margin="8"><Canvas Width="64" Height="64"><Path Fill="#17220B" Data="M15 17 L36 32 L15 47 Z"/><Path Stroke="#17220B" StrokeThickness="4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M39 23 Q48 32 39 41 M46 15 Q62 32 46 49"/></Canvas></Viewbox></Grid>
    <StackPanel Grid.Column="1"><TextBlock FontSize="20" FontWeight="Bold"><Run Text="PlayOn"/><Run Text="LAN" Foreground="#A3E635"/></TextBlock><TextBlock Text="DIRECT GAME STREAMING" FontSize="9" Foreground="#A2ADA0"/></StackPanel>
    <TextBlock x:Name="ModeLabel" Grid.Column="2" Text="SIMULATION" Foreground="#A3E635" FontSize="11" VerticalAlignment="Center"/>
   </Grid>
-  <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-   <Grid>
+  <Grid Grid.Row="1">
+   <ScrollViewer x:Name="HomeScroll" Style="{StaticResource PageScrollViewer}">
     <StackPanel x:Name="HomeView">
      <TextBlock Text="CONNECTION STATUS" Style="{StaticResource Caption}" FontWeight="SemiBold"/>
      <TextBlock x:Name="StateLabel" Text="Normal mode" FontSize="24" FontWeight="SemiBold"/>
@@ -35,7 +74,9 @@
      <UniformGrid Columns="2"><Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="NETWORK" Style="{StaticResource Caption}"/><TextBlock x:Name="NetworkStatus" Text="Not running" FontWeight="SemiBold"/></StackPanel></Border><Border Style="{StaticResource Card}" Margin="0,0,0,8"><StackPanel><TextBlock Text="WI-FI BAND" Style="{StaticResource Caption}"/><TextBlock x:Name="BandStatus" Text="Unknown" FontWeight="SemiBold"/></StackPanel></Border><Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="HOST IP" Style="{StaticResource Caption}"/><DockPanel><Button x:Name="CopyIpButton" DockPanel.Dock="Right" Content="⧉" Click="OnCopyIp" Padding="6,2" AutomationProperties.Name="Copy host IP" ToolTip="Copy host IP"/><TextBlock x:Name="HostIp" Text="Unknown" TextWrapping="Wrap" FontWeight="SemiBold"/></DockPanel></StackPanel></Border><Border Style="{StaticResource Card}" Margin="0,0,0,8"><StackPanel><TextBlock Text="CLIENTS" Style="{StaticResource Caption}"/><TextBlock x:Name="ClientCount" Text="Unknown" FontWeight="SemiBold"/></StackPanel></Border></UniformGrid>
      <TextBlock x:Name="HomeHostStatus" Text="Streaming host: not checked" Foreground="#9CA3AF" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,2"/><TextBlock x:Name="PreparationStatus" Text="Network preparation: not started" Foreground="#9CA3AF" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6"/>
     </StackPanel>
-    <StackPanel x:Name="SettingsView" Visibility="Collapsed">
+   </ScrollViewer>
+   <ScrollViewer x:Name="SettingsScroll" Style="{StaticResource PageScrollViewer}" Visibility="Collapsed">
+    <StackPanel x:Name="SettingsView">
      <TextBlock Text="Settings" FontSize="24" FontWeight="SemiBold" Margin="0,0,0,14"/>
      <Border Style="{StaticResource Card}" Margin="0,0,0,10"><StackPanel><TextBlock Text="PASSWORD &amp; PRIVACY" Style="{StaticResource Caption}"/><CheckBox x:Name="RememberPassword" Content="Remember password on this Windows account" Checked="OnRememberChecked" Foreground="#F3F6EF" Margin="0,4,0,8"/><TextBlock Text="Password storage is protected by Windows for your account. Clipboard history or sync may retain copied credentials." TextWrapping="Wrap" Foreground="#A2ADA0"/><Button x:Name="ForgetPasswordButton" Content="Forget saved password" Click="OnForgetPassword" HorizontalAlignment="Left" Margin="0,10,0,0"/></StackPanel></Border>
      <Border Style="{StaticResource Card}" Margin="0,0,0,10"><StackPanel><TextBlock Text="WINDOW &amp; TRAY" Style="{StaticResource Caption}"/><CheckBox x:Name="MinimizeToTray" Content="Minimize to system tray" Foreground="#F3F6EF" Margin="0,4,0,10"/><TextBlock Text="When closing an active session" Foreground="#A2ADA0" Margin="0,0,0,5"/><ComboBox x:Name="CloseBehavior" SelectedIndex="0"><ComboBoxItem Content="Ask me"/><ComboBoxItem Content="Hide to tray"/><ComboBoxItem Content="Stop and exit"/></ComboBox></StackPanel></Border>
@@ -43,16 +84,18 @@
      <TextBlock Text="PlayOnLAN · Desktop development build" Foreground="#9CA3AF" FontSize="11" Margin="0,3,0,8"/>
      <TextBlock x:Name="SettingsMessage" Foreground="#FFB4A9" TextWrapping="Wrap"/>
     </StackPanel>
-    <StackPanel x:Name="DiagnosticsView" Visibility="Collapsed">
+   </ScrollViewer>
+   <ScrollViewer x:Name="DiagnosticsScroll" Style="{StaticResource PageScrollViewer}" Visibility="Collapsed">
+    <StackPanel x:Name="DiagnosticsView">
      <TextBlock Text="Diagnostics" FontSize="24" FontWeight="SemiBold" Margin="0,0,0,8"/><TextBlock Text="Read-only, on-demand information. No network scan or probe." Foreground="#A2ADA0" TextWrapping="Wrap" Margin="0,0,0,12"/>
      <Border Style="{StaticResource Card}" Margin="0,0,0,10"><StackPanel><Button x:Name="DiagnosticsRefresh" Content="Refresh network details" Click="OnRefreshDiagnostics" HorizontalAlignment="Left"/><TextBlock x:Name="DiagnosticsText" Text="Not refreshed" TextWrapping="Wrap" Margin="0,10,0,0"/></StackPanel></Border>
      <Border Style="{StaticResource Card}" Margin="0,0,0,10"><StackPanel><TextBlock x:Name="UpstreamStatusLabel" Text="Upstream Wi-Fi: not checked" Foreground="#A2ADA0" TextWrapping="Wrap"/><Button x:Name="UpstreamRefresh" Content="Refresh upstream Wi-Fi" Click="OnRefreshUpstream" HorizontalAlignment="Left" Margin="0,8,0,8"/><TextBlock Text="Windows may restrict association details based on location privacy settings." Foreground="#A2ADA0" TextWrapping="Wrap"/></StackPanel></Border>
      <Border Style="{StaticResource Card}" Margin="0,0,0,10"><StackPanel><TextBlock x:Name="HostStatusLabel" Text="Streaming hosts: not checked" TextWrapping="Wrap"/><Button x:Name="HostRefresh" Content="Refresh streaming hosts" Click="OnRefreshHosts" HorizontalAlignment="Left" Margin="0,8,0,0"/></StackPanel></Border>
      <Border Style="{StaticResource Card}" Margin="0,0,0,10"><StackPanel><TextBlock Text="GAMING GUIDANCE" Style="{StaticResource Caption}"/><TextBlock TextWrapping="Wrap" Foreground="#A2ADA0" Text="Advisory only: configure these in Apollo/Sunshine and Artemis/Moonlight. Low latency: 1080p60 at 10–20 Mbps. Balanced: 1080p60 at 20–30 Mbps. High quality: try 1920×1200 at 60 FPS and higher bitrate only when stable. Use hardware decoding where supported; AV1 support is not assumed."/></StackPanel></Border>
     </StackPanel>
-    <CheckBox x:Name="RealMode" Visibility="Collapsed"/>
-   </Grid>
-  </ScrollViewer>
-  <StackPanel Grid.Row="2" Margin="0,10,0,0"><Button x:Name="ActionButton" Content="Start Gaming Mode" Click="OnSimulate" Background="#A3E635" Foreground="#17220B" FontSize="16" FontWeight="SemiBold" Padding="12,12" AutomationProperties.Name="Start or stop Gaming Mode"/><UniformGrid Columns="3" Margin="0,10,0,0"><Button x:Name="HomeNavigation" Content="Home" Click="OnHome" Margin="0,0,5,0"/><Button x:Name="SettingsNavigation" Content="Settings" Click="OnSettings" Margin="3,0"/><Button x:Name="DiagnosticsNavigation" Content="Diagnostics" Click="OnDiagnostics" Margin="5,0,0,0"/></UniformGrid></StackPanel>
+   </ScrollViewer>
+   <CheckBox x:Name="RealMode" Visibility="Collapsed"/>
+  </Grid>
+  <StackPanel x:Name="FooterPanel" Grid.Row="2" Margin="0,10,0,0"><Button x:Name="ActionButton" Content="Start Gaming Mode" Click="OnSimulate" Background="#A3E635" Foreground="#17220B" FontSize="16" FontWeight="SemiBold" Padding="12,12" AutomationProperties.Name="Start or stop Gaming Mode"/><UniformGrid Columns="3" Margin="0,10,0,0"><Button x:Name="HomeNavigation" Content="Home" Click="OnHome" Margin="0,0,5,0"/><Button x:Name="SettingsNavigation" Content="Settings" Click="OnSettings" Margin="3,0"/><Button x:Name="DiagnosticsNavigation" Content="Diagnostics" Click="OnDiagnostics" Margin="5,0,0,0"/></UniformGrid></StackPanel>
  </Grid>
 </Window>

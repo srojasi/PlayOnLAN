@@ -10,6 +10,8 @@ The tray can show the window, start or stop using the same consent and session l
 
 The supplied original screenshots remain the primary design direction. The WPF implementation uses a fixed action/footer to remain accessible on shorter windows, and separates password persistence and advanced settings from the Home view. WPF simulation renders for Normal, Waiting, Connected, Recovery, Settings and Diagnostics were inspected during development; actual title-bar and tray-menu appearance and target-DPI rendering still require owner review.
 
+The default window is 590 × 780 DIP and the normal minimum is 520 × 750 DIP. When the current monitor's working area is smaller, the minimum adapts and Home can scroll while the header, action and navigation remain available. Each page has its own scroll position. Simulated WPF layout checks cover 100%, 125% and 150% DPI at both sizes; physical multi-monitor and accessibility-scale verification remains part of owner acceptance.
+
 Wi-Fi QR is deferred: there is no approved encoder dependency. A possible future option is the QRCoder NuGet library after owner approval, dependency/license review, Wi-Fi payload escaping tests and physical scanning verification. No credential is sent to an external service.
 
 ## Consolidated owner acceptance (v0.3 and v0.4)

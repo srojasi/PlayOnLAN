@@ -8,12 +8,49 @@ namespace PlayOnLAN.Desktop;
 
 public partial class MainWindow
 {
+    private const double PreferredMinWidth = 520;
+    private const double PreferredMinHeight = 750;
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        FitWindowToWorkArea();
+    }
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        FitWindowToWorkArea(newDpi);
+    }
+    protected override void OnLocationChanged(EventArgs e)
+    {
+        base.OnLocationChanged(e);
+        if (new WindowInteropHelper(this).Handle != IntPtr.Zero) FitWindowToWorkArea();
+    }
+    private static Size MinimumForWorkArea(Size workArea) => new(
+        Math.Min(PreferredMinWidth, Math.Max(1, workArea.Width)),
+        Math.Min(PreferredMinHeight, Math.Max(1, workArea.Height)));
+    private void FitWindowToWorkArea(DpiScale? dpiOverride = null)
+    {
+        var handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero) return;
+        var workArea = Forms.Screen.FromHandle(handle).WorkingArea;
+        var dpi = dpiOverride ?? System.Windows.Media.VisualTreeHelper.GetDpi(this);
+        var available = new Size(workArea.Width / dpi.DpiScaleX, workArea.Height / dpi.DpiScaleY);
+        var minimum = MinimumForWorkArea(available);
+        MinWidth = minimum.Width;
+        MinHeight = minimum.Height;
+        if (WindowState == WindowState.Normal)
+        {
+            if (Width > available.Width) Width = Math.Max(MinWidth, available.Width);
+            if (Height > available.Height) Height = Math.Max(MinHeight, available.Height);
+        }
+    }
     private void Navigate(int view)
     {
-        if (view != 1 && SettingsView.Visibility == Visibility.Visible) SaveSettings();
-        HomeView.Visibility = view == 0 ? Visibility.Visible : Visibility.Collapsed;
-        SettingsView.Visibility = view == 1 ? Visibility.Visible : Visibility.Collapsed;
-        DiagnosticsView.Visibility = view == 2 ? Visibility.Visible : Visibility.Collapsed;
+        if (view != 1 && SettingsScroll.Visibility == Visibility.Visible) SaveSettings();
+        HomeScroll.Visibility = view == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SettingsScroll.Visibility = view == 1 ? Visibility.Visible : Visibility.Collapsed;
+        DiagnosticsScroll.Visibility = view == 2 ? Visibility.Visible : Visibility.Collapsed;
         ActionButton.Visibility = view == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
     private void OnHome(object sender, RoutedEventArgs e) => Navigate(0);

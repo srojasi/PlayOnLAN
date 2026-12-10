@@ -13,6 +13,7 @@ static int Main(string[] args)
     {
         if (args.Length == 1 && args[0] == "--memory-probe") return RunMemoryProbe();
         if (args.Length == 2 && args[0] == "--capture") return CaptureSimulation(args[1]);
+        if (args.Length == 2 && args[0] == "--layout") return VerifyLayout(args[1]);
         if (args.Length == 1 && args[0] == "--read-only-diagnostics")
         {
             var snapshot = new PlayOnLAN.Windows.WirelessDiagnostics().Capture(Array.Empty<string>(), CancellationToken.None);
@@ -121,11 +122,11 @@ static int Main(string[] args)
         Click(Find<Button>(window, "CopyIpButton"));
         Check(copied is null);
         Click(Find<Button>(window, "SettingsNavigation"));
-        Check(Find<StackPanel>(window, "SettingsView").Visibility == Visibility.Visible && action.Visibility == Visibility.Collapsed);
+        Check(Find<ScrollViewer>(window, "SettingsScroll").Visibility == Visibility.Visible && action.Visibility == Visibility.Collapsed);
         Click(Find<Button>(window, "DiagnosticsNavigation"));
-        Check(Find<StackPanel>(window, "DiagnosticsView").Visibility == Visibility.Visible);
+        Check(Find<ScrollViewer>(window, "DiagnosticsScroll").Visibility == Visibility.Visible);
         Click(Find<Button>(window, "HomeNavigation"));
-        Check(Find<StackPanel>(window, "HomeView").Visibility == Visibility.Visible && action.Visibility == Visibility.Visible);
+        Check(Find<ScrollViewer>(window, "HomeScroll").Visibility == Visibility.Visible && action.Visibility == Visibility.Visible);
         var hostRefresh = Find<Button>(window, "HostRefresh");
         var hostStatus = Find<TextBlock>(window, "HostStatusLabel");
         Click(hostRefresh);
@@ -398,6 +399,115 @@ static int RunMemoryProbe()
         if (i is 1 or 25 or 100) Snapshot(i);
     }
     window.Close();
+    return 0;
+}
+static int VerifyLayout(string directory)
+{
+    System.IO.Directory.CreateDirectory(directory);
+    var app = new System.Windows.Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+    var window = new MainWindow();
+    window.Show();
+    var home = Find<ScrollViewer>(window, "HomeScroll");
+    var description = Find<TextBlock>(window, "StateDescription");
+    var status = Find<TextBlock>(window, "StateLabel");
+    var prep = Find<TextBlock>(window, "PreparationStatus");
+    Find<TextBlock>(window, "HomeHostStatus").Text = "Streaming host: Apollo identity unavailable, Sunshine identity unavailable; readiness unknown";
+    var states = new (string Name, string Label, string Description, string Preparation)[]
+    {
+        ("normal", "Normal mode", "Ready when you are.", "Network preparation: not started"),
+        ("preparing", "Preparing network (simulated)", "Network publisher is not ready yet.", "Network preparation/restoration: Preparing upstream Wi-Fi"),
+        ("waiting", "Waiting for a client (simulated)", "Network publisher is active.", "Network preparation/restoration: Upstream Wi-Fi disconnected"),
+        ("connected", "Client connected (simulated)", "Network publisher is active.", "Network preparation/restoration: Upstream Wi-Fi disconnected"),
+        ("stopping", "Stopping network (simulated)", "Network publisher is active.", "Network preparation/restoration: Upstream Wi-Fi disconnected"),
+        ("restoring", "Stopping network (simulated)", "Network publisher has stopped.", "Network preparation/restoration: Restoring upstream Wi-Fi"),
+        ("recovery", "Recovery required (simulated)", "The network stopped unexpectedly or cleanup could not be confirmed. Check Wi-Fi in Windows Settings.", "Network preparation/restoration: Upstream restoration uncertain; reconnect manually")
+    };
+    System.Windows.Media.Visual root = window;
+    while (System.Windows.Media.VisualTreeHelper.GetParent(root) is System.Windows.Media.Visual parent) root = parent;
+    var originalDpi = System.Windows.Media.VisualTreeHelper.GetDpi(root);
+    foreach (int dpi in new[] { 96, 120, 144 })
+    {
+        System.Windows.Media.VisualTreeHelper.SetRootDpi(root, new DpiScale(dpi / 96d, dpi / 96d));
+        Check(Math.Abs(System.Windows.Media.VisualTreeHelper.GetDpi(window).DpiScaleX - dpi / 96d) < 0.001);
+        foreach (var size in new[] { (Width: 590d, Height: 780d), (Width: 520d, Height: 750d) })
+        {
+            window.Width = size.Width; window.Height = size.Height;
+            foreach (var state in states)
+            {
+                status.Text = state.Label; description.Text = state.Description; prep.Text = state.Preparation;
+                Find<TextBlock>(window, "HostIp").Text = state.Name == "connected" ? "192.168.137.1, fe80::1234:5678:9abc:def0" : "Unknown";
+                Find<TextBlock>(window, "ClientCount").Text = state.Name == "connected" ? "1 connected" : "Unknown";
+                window.UpdateLayout();
+                Console.WriteLine($"{dpi} DPI {size.Width}x{size.Height} {state.Name}: extent={home.ExtentHeight:F1}, viewport={home.ViewportHeight:F1}, scrollable={home.ScrollableHeight:F1}, horizontal={home.ScrollableWidth:F1}");
+                Check(home.ScrollableHeight < 0.5 && home.ScrollableWidth < 0.5);
+                Check(home.ComputedVerticalScrollBarVisibility != Visibility.Visible);
+                var fixedHeader = Find<Grid>(window, "HeaderPanel");
+                var fixedFooter = Find<StackPanel>(window, "FooterPanel");
+                Check(fixedHeader.TransformToAncestor(window).TransformBounds(new Rect(fixedHeader.RenderSize)).Top >= 0);
+                Check(fixedFooter.TransformToAncestor(window).TransformBounds(new Rect(fixedFooter.RenderSize)).Bottom <= window.ActualHeight);
+                var target = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(window.ActualWidth * dpi / 96), (int)Math.Ceiling(window.ActualHeight * dpi / 96), dpi, dpi, System.Windows.Media.PixelFormats.Pbgra32);
+                target.Render(window);
+                if (state.Name == "recovery") { var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder(); encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(target)); using var file = System.IO.File.Create(System.IO.Path.Combine(directory, $"recovery-{size.Width}-{dpi}.png")); encoder.Save(file); }
+            }
+        }
+    }
+    System.Windows.Media.VisualTreeHelper.SetRootDpi(root, originalDpi); window.UpdateLayout();
+    var minMethod = typeof(MainWindow).GetMethod("MinimumForWorkArea", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+    Check((Size)minMethod.Invoke(null, new object[] { new Size(480, 600) })! == new Size(480, 600));
+    double contentWidth = Find<StackPanel>(window, "HomeView").ActualWidth;
+    window.MinHeight = 600; window.Height = 600; window.UpdateLayout();
+    Check(home.ScrollableHeight > 0 && home.ComputedVerticalScrollBarVisibility == Visibility.Visible);
+    Check(Math.Abs(contentWidth - Find<StackPanel>(window, "HomeView").ActualWidth) < 0.5);
+    var bar = (System.Windows.Controls.Primitives.ScrollBar)home.Template.FindName("PART_VerticalScrollBar", home);
+    bar.ApplyTemplate();
+    var track = (System.Windows.Controls.Primitives.Track)bar.Template.FindName("PART_Track", bar);
+    Check(Math.Abs(bar.ActualWidth - 18) < 0.5 && track.Thumb is not null);
+    track.Thumb!.ApplyTemplate();
+    var thumbVisual = (Border)track.Thumb.Template.FindName("ThumbVisual", track.Thumb);
+    Check(Math.Abs(thumbVisual.Width - 7) < 0.5 && ((System.Windows.Media.SolidColorBrush)thumbVisual.Background).Color == System.Windows.Media.Color.FromRgb(0x4B, 0x55, 0x63));
+    Check(System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(bar) is System.Windows.Automation.Peers.ScrollBarAutomationPeer);
+    home.ScrollToVerticalOffset(30); WaitUntil(() => home.VerticalOffset > 0);
+    home.ScrollToVerticalOffset(0); WaitUntil(() => home.VerticalOffset == 0);
+    var wheel = new System.Windows.Input.MouseWheelEventArgs(System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount, -120) { RoutedEvent = System.Windows.Input.Mouse.MouseWheelEvent };
+    home.RaiseEvent(wheel); WaitUntil(() => home.VerticalOffset > 0);
+    home.ScrollToVerticalOffset(0); WaitUntil(() => home.VerticalOffset == 0);
+    var key = new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, PresentationSource.FromVisual(home), Environment.TickCount, System.Windows.Input.Key.PageDown) { RoutedEvent = System.Windows.Input.Keyboard.KeyDownEvent };
+    home.RaiseEvent(key); WaitUntil(() => home.VerticalOffset > 0);
+    home.ScrollToVerticalOffset(0); window.UpdateLayout();
+    System.Windows.Controls.Primitives.ScrollBar.PageDownCommand.Execute(null, bar); WaitUntil(() => home.VerticalOffset > 0);
+    home.ScrollToVerticalOffset(0); window.UpdateLayout();
+    track.Thumb!.RaiseEvent(new System.Windows.Controls.Primitives.DragDeltaEventArgs(0, 20) { RoutedEvent = System.Windows.Controls.Primitives.Thumb.DragDeltaEvent });
+    WaitUntil(() => home.VerticalOffset > 0);
+    var header = Find<Grid>(window, "HeaderPanel");
+    var footer = Find<StackPanel>(window, "FooterPanel");
+    Check(header.TransformToAncestor(window).TransformBounds(new Rect(header.RenderSize)).Top >= 0);
+    Check(footer.TransformToAncestor(window).TransformBounds(new Rect(footer.RenderSize)).Bottom <= window.ActualHeight);
+    window.Height = 750; window.MinHeight = 750;
+    Click(Find<Button>(window, "DiagnosticsNavigation"));
+    Find<TextBlock>(window, "DiagnosticsText").Text = string.Join("\n", Enumerable.Repeat("Synthetic diagnostic detail", 80));
+    window.UpdateLayout();
+    var diagnostics = Find<ScrollViewer>(window, "DiagnosticsScroll");
+    Check(diagnostics.ScrollableHeight > 0 && diagnostics.ScrollableWidth < 0.5);
+    diagnostics.ScrollToVerticalOffset(120); window.UpdateLayout();
+    double diagnosticsOffset = diagnostics.VerticalOffset;
+    Check(diagnosticsOffset > 0);
+    var settings = Find<ScrollViewer>(window, "SettingsScroll");
+    Click(Find<Button>(window, "SettingsNavigation"));
+    Find<TextBlock>(window, "SettingsMessage").Text = string.Join("\n", Enumerable.Repeat("Synthetic settings notice", 80));
+    window.UpdateLayout();
+    Check(settings.ScrollableHeight > 0 && settings.ScrollableWidth < 0.5 && settings.VerticalOffset == 0);
+    settings.ScrollToVerticalOffset(60); window.UpdateLayout();
+    double settingsOffset = settings.VerticalOffset;
+    Click(Find<Button>(window, "DiagnosticsNavigation")); window.UpdateLayout();
+    Check(Math.Abs(diagnostics.VerticalOffset - diagnosticsOffset) < 0.5);
+    Click(Find<Button>(window, "SettingsNavigation")); window.UpdateLayout();
+    Check(Math.Abs(settings.VerticalOffset - settingsOffset) < 0.5);
+    var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap((int)window.ActualWidth, (int)window.ActualHeight, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+    bitmap.Render(window);
+    var png = new System.Windows.Media.Imaging.PngBitmapEncoder(); png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+    using (var output = System.IO.File.Create(System.IO.Path.Combine(directory, "settings-scroll.png"))) png.Save(output);
+    window.Close(); app.Shutdown();
+    Console.WriteLine("PASS page offsets, scrollbar target, automation, wheel, paging, dragging and small-work-area fallback");
     return 0;
 }
 static int CaptureSimulation(string directory)
