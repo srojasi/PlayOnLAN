@@ -12,6 +12,7 @@ static int Main(string[] args)
     try
     {
         if (args.Length == 1 && args[0] == "--memory-probe") return RunMemoryProbe();
+        if (args.Length == 2 && args[0] == "--capture") return CaptureSimulation(args[1]);
         if (args.Length == 1 && args[0] == "--read-only-diagnostics")
         {
             var snapshot = new PlayOnLAN.Windows.WirelessDiagnostics().Capture(Array.Empty<string>(), CancellationToken.None);
@@ -83,6 +84,7 @@ static int Main(string[] args)
             finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(payload); }
         }
         // No window is shown and RealMode is left unchecked throughout.
+        RunSettingsTests();
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
         var localPathCheck = typeof(PlayOnLAN.Windows.StreamingHostDiscovery).GetMethod("IsLocalNonReparsePath", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
         Check(!(bool)localPathCheck.Invoke(null, new object[] { @"\\example.invalid\share\sunshine.exe" })!);
@@ -114,6 +116,16 @@ static int Main(string[] args)
         var band = Find<TextBlock>(window, "BandStatus");
         var policy = Find<ComboBox>(window, "ConnectionPolicy");
         Check(policy.SelectedIndex == 0);
+        string? copied = null;
+        typeof(MainWindow).GetField("copyToClipboard", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(window, (Action<string>)(value => copied = value));
+        Click(Find<Button>(window, "CopyIpButton"));
+        Check(copied is null);
+        Click(Find<Button>(window, "SettingsNavigation"));
+        Check(Find<StackPanel>(window, "SettingsView").Visibility == Visibility.Visible && action.Visibility == Visibility.Collapsed);
+        Click(Find<Button>(window, "DiagnosticsNavigation"));
+        Check(Find<StackPanel>(window, "DiagnosticsView").Visibility == Visibility.Visible);
+        Click(Find<Button>(window, "HomeNavigation"));
+        Check(Find<StackPanel>(window, "HomeView").Visibility == Visibility.Visible && action.Visibility == Visibility.Visible);
         var hostRefresh = Find<Button>(window, "HostRefresh");
         var hostStatus = Find<TextBlock>(window, "HostStatusLabel");
         Click(hostRefresh);
@@ -134,6 +146,8 @@ static int Main(string[] args)
             Click(action);
             Check(name.IsReadOnly && !masked.IsEnabled && visible.IsReadOnly && reveal.IsEnabled && !mode.IsEnabled);
             WaitUntil(() => network.Text == "Active");
+            Click(Find<Button>(window, "CopyPasswordButton"));
+            Check(copied == "TestPassword9");
             if (i == 0)
             {
                 Click(refresh);
@@ -142,10 +156,10 @@ static int Main(string[] args)
             }
             Click(reveal);
             Check(visible.Visibility == Visibility.Visible && visible.IsReadOnly && visible.Text == "TestPassword9");
-            Click(reveal);
-            Check(visible.Visibility == Visibility.Collapsed && visible.Text.Length == 0);
+            if (i == 0) { Click(reveal); Check(visible.Visibility == Visibility.Collapsed && visible.Text.Length == 0); }
             Click(action);
             WaitUntil(() => action.IsEnabled && !name.IsReadOnly);
+            Check(visible.Visibility == Visibility.Collapsed && visible.Text.Length == 0);
             Check(masked.IsEnabled && !visible.IsReadOnly && mode.IsEnabled);
             Check(name.Text == "Simulation Test" && masked.Password == "TestPassword9");
             Check(network.Text == "Not running");
@@ -224,6 +238,26 @@ static int Main(string[] args)
         WaitUntil(() => failedAction.IsEnabled && failedDescription.Text.StartsWith("Could not prepare Gaming Mode", StringComparison.Ordinal));
         Check(!failedName.IsReadOnly && failedPassword.IsEnabled && failedPolicy.IsEnabled && !failedDescription.Text.Contains("private platform failure", StringComparison.Ordinal));
         failedPlatformWindow.Close();
+        bool platformInvoked = false;
+        var consentWindow = new MainWindow((_, _) => synthetic,
+            () => new PlayOnLAN.Windows.StreamingHostSnapshot(Array.Empty<PlayOnLAN.Core.HostStatus>(), "Unknown"),
+            () => new PlayOnLAN.Core.UpstreamObservation(PlayOnLAN.Core.UpstreamAvailability.Unavailable, null),
+            createSessionPlatform: _ => { platformInvoked = true; throw new InvalidOperationException(); });
+        const System.Reflection.BindingFlags privateInstance = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        typeof(MainWindow).GetField("productMode", privateInstance)!.SetValue(consentWindow, true);
+        typeof(MainWindow).GetField("confirmRealStart", privateInstance)!.SetValue(consentWindow, (Func<string, bool>)(_ => false));
+        Find<CheckBox>(consentWindow, "RealMode").IsChecked = true;
+        Click(Find<Button>(consentWindow, "ActionButton"));
+        Check(!platformInvoked && Find<Button>(consentWindow, "ActionButton").IsEnabled);
+        var ownershipName = @"Local\PlayOnLAN.Test." + Guid.NewGuid().ToString("N");
+        var acquire = typeof(MainWindow).GetMethod("AcquireSessionOwnership", privateInstance)!;
+        var release = typeof(MainWindow).GetMethod("ReleaseSessionOwnership", privateInstance)!;
+        Check((bool)acquire.Invoke(window, new object?[] { ownershipName })!);
+        Check(!Task.Run(() => (bool)acquire.Invoke(consentWindow, new object?[] { ownershipName })!).GetAwaiter().GetResult());
+        release.Invoke(window, null);
+        Check(Task.Run(() => { bool owned = (bool)acquire.Invoke(consentWindow, new object?[] { ownershipName })!; if (owned) release.Invoke(consentWindow, null); return owned; }).GetAwaiter().GetResult());
+        typeof(MainWindow).GetField("productMode", privateInstance)!.SetValue(consentWindow, false);
+        consentWindow.Close();
         var cleanupFailureWindow = new MainWindow((_, _) => synthetic,
             () => new PlayOnLAN.Windows.StreamingHostSnapshot(Array.Empty<PlayOnLAN.Core.HostStatus>(), "Unknown"),
             () => throw new PlayOnLAN.Core.UpstreamCleanupException());
@@ -263,7 +297,7 @@ static int Main(string[] args)
     }
     catch (Exception error)
     {
-        Console.Error.WriteLine($"FAIL desktop simulation: {error.GetType().Name}");
+        Console.Error.WriteLine($"FAIL desktop simulation: {error.GetType().Name} (0x{error.HResult:X8}, native {(error is System.ComponentModel.Win32Exception win32 ? win32.NativeErrorCode : 0)})");
         return 1;
     }
 }
@@ -279,6 +313,66 @@ sealed class DesktopUpstream : PlayOnLAN.Core.IUpstreamControl
     public Task<PlayOnLAN.Core.UpstreamRestoration> RestoreAsync(CancellationToken cancellationToken) { Restores++; return Task.FromResult(Restoration); }
     public Task CloseAsync() { Closed = true; return Task.CompletedTask; }
     public void Complete(PlayOnLAN.Core.UpstreamPreparation result = PlayOnLAN.Core.UpstreamPreparation.AlreadyOffline) => pending.TrySetResult(result);
+}
+static void RunSettingsTests()
+{
+    string directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "PlayOnLAN-tests-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var protector = new TestProtector();
+        var store = new DesktopSettingsStore(directory, protector);
+        Check(store.Load().NetworkName == "PlayOnLAN");
+        var settings = new DesktopSettings { NetworkName = "Test network", Dedicated = true, RememberPassword = false, CloseBehavior = "Hide" };
+        const string password = "SyntheticTest9!";
+        store.Save(settings, password);
+        Check(store.Load().NetworkName == settings.NetworkName && store.Load().Dedicated && store.Load().CloseBehavior == "Hide");
+        Check(!System.IO.File.Exists(System.IO.Path.Combine(directory, "password.dat")));
+        Check(!System.IO.File.ReadAllText(System.IO.Path.Combine(directory, "settings.json")).Contains(password, StringComparison.Ordinal));
+        settings.RememberPassword = true;
+        store.Save(settings, password);
+        var protectedBytes = System.IO.File.ReadAllBytes(System.IO.Path.Combine(directory, "password.dat"));
+        Check(!System.Text.Encoding.UTF8.GetString(protectedBytes).Contains(password, StringComparison.Ordinal));
+        Check(store.LoadPassword(store.Load()) == password);
+        store.ForgetPassword();
+        Check(store.LoadPassword(store.Load()) is null);
+        var failing = new DesktopSettingsStore(directory, new FailingProtector());
+        try { failing.Save(settings, password); throw new InvalidOperationException("Protection failure was ignored"); }
+        catch (System.Security.Cryptography.CryptographicException) { }
+        Check(!System.IO.File.Exists(System.IO.Path.Combine(directory, "password.dat")));
+        System.IO.File.WriteAllText(System.IO.Path.Combine(directory, "settings.json"), "{bad json");
+        Check(store.Load().NetworkName == "PlayOnLAN");
+        try
+        {
+            byte[] clear = System.Text.Encoding.UTF8.GetBytes(password);
+            byte[] encrypted = new CurrentUserPasswordProtector().Protect(clear);
+            Check(System.Text.Encoding.UTF8.GetString(new CurrentUserPasswordProtector().Unprotect(encrypted)) == password);
+            Console.WriteLine("PASS Windows DPAPI current-user roundtrip");
+        }
+        catch (System.ComponentModel.Win32Exception error) { Console.WriteLine($"SKIP Windows DPAPI current-user roundtrip: native error {error.NativeErrorCode}"); }
+        Console.WriteLine("PASS desktop settings: isolated defaults, roundtrip, opt-in, forget, corruption and protection failure");
+    }
+    finally { if (System.IO.Directory.Exists(directory)) System.IO.Directory.Delete(directory, true); }
+}
+sealed class FailingProtector : IPasswordProtector
+{
+    public byte[] Protect(byte[] value) => throw new System.Security.Cryptography.CryptographicException();
+    public byte[] Unprotect(byte[] value) => throw new System.Security.Cryptography.CryptographicException();
+}
+sealed class TestProtector : IPasswordProtector
+{
+    public byte[] Protect(byte[] value) => value.Select(b => (byte)(b ^ 0xA5)).ToArray();
+    public byte[] Unprotect(byte[] value) => Protect(value);
+}
+sealed class VisualPlatform : PlayOnLAN.Core.ISessionPlatform
+{
+    public event Action<PlayOnLAN.Core.PublisherStatus, string>? PublisherChanged;
+    public event Action<Func<Task<PlayOnLAN.Core.SessionClient?>>, Action>? ClientRequested;
+    public void Start(string name, string password) => PublisherChanged?.Invoke(PlayOnLAN.Core.PublisherStatus.Started, "Success");
+    public void Stop() => PublisherChanged?.Invoke(PlayOnLAN.Core.PublisherStatus.Stopped, "Success");
+    public void DetachClientHandler() { }
+    public void DetachPublisherHandler() { }
+    public void Connect() => ClientRequested?.Invoke(() => Task.FromResult<PlayOnLAN.Core.SessionClient?>(new(new System.IO.MemoryStream(), new[] { "192.0.2.1" })), () => { });
+    public void Abort() => PublisherChanged?.Invoke(PlayOnLAN.Core.PublisherStatus.Aborted, "Success");
 }
 static int RunMemoryProbe()
 {
@@ -304,6 +398,76 @@ static int RunMemoryProbe()
         if (i is 1 or 25 or 100) Snapshot(i);
     }
     window.Close();
+    return 0;
+}
+static int CaptureSimulation(string directory)
+{
+    System.IO.Directory.CreateDirectory(directory);
+    var app = new System.Windows.Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+    SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+    var window = new MainWindow(true);
+    window.Show();
+    string isolatedDirectory = System.IO.Path.Combine(directory, "isolated-settings");
+    var isolatedStore = new DesktopSettingsStore(isolatedDirectory, new TestProtector());
+    isolatedStore.Save(new DesktopSettings { RememberPassword = true }, "SyntheticTest9!");
+    typeof(MainWindow).GetField("settingsStore", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(window, isolatedStore);
+    Click(Find<Button>(window, "ForgetPasswordButton"));
+    Check(System.IO.File.Exists(System.IO.Path.Combine(isolatedDirectory, "password.dat")));
+    void Capture(string name)
+    {
+        window.UpdateLayout();
+        var target = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(window.ActualWidth), (int)Math.Ceiling(window.ActualHeight), 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+        target.Render(window);
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(target));
+        using var file = System.IO.File.Create(System.IO.Path.Combine(directory, name + ".png"));
+        encoder.Save(file);
+    }
+    Capture("normal");
+    Click(Find<Button>(window, "SettingsNavigation")); Capture("settings");
+    Click(Find<Button>(window, "DiagnosticsNavigation")); Capture("diagnostics");
+    Click(Find<Button>(window, "HomeNavigation"));
+    Click(Find<Button>(window, "ActionButton"));
+    WaitUntil(() => Find<TextBlock>(window, "NetworkStatus").Text == "Active");
+    Capture("waiting");
+    Find<ComboBox>(window, "CloseBehavior").SelectedIndex = 1;
+    window.Close();
+    Check(!window.IsVisible);
+    var notify = (System.Windows.Forms.NotifyIcon)typeof(MainWindow).GetField("tray", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(window)!;
+    notify.ContextMenuStrip!.Items[0].PerformClick();
+    Check(window.IsVisible);
+    notify.ContextMenuStrip.Items[2].PerformClick();
+    WaitUntil(() => Find<TextBlock>(window, "NetworkStatus").Text == "Not running");
+    notify.ContextMenuStrip.Items[2].PerformClick();
+    WaitUntil(() => Find<TextBlock>(window, "NetworkStatus").Text == "Active");
+    bool closed = false;
+    window.Closed += (_, _) => closed = true;
+    notify.ContextMenuStrip.Items[3].PerformClick();
+    WaitUntil(() => closed);
+    var fake = new VisualPlatform();
+    window = new MainWindow((_, _) => throw new InvalidOperationException(),
+        () => new PlayOnLAN.Windows.StreamingHostSnapshot(Array.Empty<PlayOnLAN.Core.HostStatus>(), "Unknown"),
+        () => new PlayOnLAN.Core.UpstreamObservation(PlayOnLAN.Core.UpstreamAvailability.Unavailable, null),
+        createSessionPlatform: simulated => { Check(simulated); return fake; });
+    window.Show();
+    Click(Find<Button>(window, "ActionButton"));
+    WaitUntil(() => Find<TextBlock>(window, "NetworkStatus").Text == "Active");
+    fake.Connect();
+    WaitUntil(() => Find<TextBlock>(window, "ClientCount").Text == "1 connected");
+    string? copiedEndpoint = null;
+    typeof(MainWindow).GetField("copyToClipboard", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(window, (Action<string>)(value => copiedEndpoint = value));
+    Click(Find<Button>(window, "CopyIpButton"));
+    Check(copiedEndpoint == "192.0.2.1");
+    Capture("connected");
+    fake.Abort();
+    WaitUntil(() => Find<TextBlock>(window, "StateLabel").Text.StartsWith("Recovery required", StringComparison.Ordinal));
+    Capture("recovery");
+    // A deliberately failed synthetic publisher has no native resource; avoid an interactive recovery dialog.
+    typeof(MainWindow).GetField("allowClose", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(window, true);
+    window.Close();
+    app.Shutdown();
+    System.IO.Directory.Delete(isolatedDirectory, true);
+    Console.WriteLine("PASS simulation render capture (including connected and recovery), settings isolation and tray hide/show/stop/exit");
     return 0;
 }
 static T Find<T>(Window window, string name) where T : class => (T)window.FindName(name);
