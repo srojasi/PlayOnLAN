@@ -2,6 +2,24 @@ using PlayOnLAN.Poc;
 
 int passed = 0;
 int failed = 0;
+await Run("multiple offline WLAN adapters need no adapter selection or network changes", async () =>
+{
+    var first = new PlayOnLAN.Core.WlanSnapshot(Guid.NewGuid(), PlayOnLAN.Core.UpstreamAvailability.Offline, null);
+    var second = new PlayOnLAN.Core.WlanSnapshot(Guid.NewGuid(), PlayOnLAN.Core.UpstreamAvailability.Offline, null);
+    var allOffline = PlayOnLAN.Core.UpstreamInterpretation.SelectPhysical(new[] { first, second });
+    Check(allOffline is not null && allOffline.InterfaceId == Guid.Empty && allOffline.Availability == PlayOnLAN.Core.UpstreamAvailability.Offline);
+    Check(PlayOnLAN.Core.UpstreamInterpretation.SelectPhysical(new[] { first }) == first);
+    Check(PlayOnLAN.Core.UpstreamInterpretation.SelectPhysical(Array.Empty<PlayOnLAN.Core.WlanSnapshot>()) is null);
+    Check(PlayOnLAN.Core.UpstreamInterpretation.SelectPhysical(new[] { first, first }) is null);
+    Check(PlayOnLAN.Core.UpstreamInterpretation.SelectPhysical(new[] { first with { InterfaceId = Guid.Empty } }) is null);
+    Check(PlayOnLAN.Core.UpstreamInterpretation.SelectPhysical(new[] { first, second with { Availability = PlayOnLAN.Core.UpstreamAvailability.Connected, Profile = "original" } }) is null);
+    Check(PlayOnLAN.Core.UpstreamInterpretation.SelectPhysical(new[] { first, second with { Availability = PlayOnLAN.Core.UpstreamAvailability.Unavailable } }) is null);
+    var native = new FakeWlanTransport { Snapshot = allOffline };
+    var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native);
+    Check(await control.DisconnectAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamPreparation.AlreadyOffline);
+    Check(native.DisconnectCalls == 0 && native.ConnectCalls == 0);
+    await control.CloseAsync();
+});
 await Run("nonstandard host process location remains an unidentified observation", () =>
 {
     var expected = new[] { @"C:\Program Files\Apollo\Sunshine.exe", @"C:\Program Files\Sunshine\Sunshine.exe" };

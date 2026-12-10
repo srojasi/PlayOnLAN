@@ -40,7 +40,6 @@ public sealed class UpstreamDiscovery
     [DllImport("iphlpapi.dll")] private static extern uint GetIfEntry2(IntPtr row);
 #pragma warning restore SYSLIB1054
 
-    internal sealed record PhysicalSnapshot(Guid Id, UpstreamAvailability Availability, string? Profile);
     public UpstreamObservation Capture()
     {
         var snapshot = CapturePhysical();
@@ -48,10 +47,10 @@ public sealed class UpstreamDiscovery
     }
 
     // A transition is permitted only with exactly one identifiable physical WLAN
-    // interface. Do not guess which of several adapters owns the GO radio.
-    internal PhysicalSnapshot? CapturePhysical()
+    // interface. Multiple interfaces can be reported offline without selecting one.
+    internal WlanSnapshot? CapturePhysical()
     {
-        var candidates = new List<PhysicalSnapshot>();
+        var candidates = new List<WlanSnapshot>();
         IntPtr handle = IntPtr.Zero, list = IntPtr.Zero;
         try
         {
@@ -83,7 +82,7 @@ public sealed class UpstreamDiscovery
                 }
                 finally { if (data != IntPtr.Zero) WlanFreeMemory(data); }
             }
-            return candidates.Count == 1 ? candidates[0] : null;
+            return UpstreamInterpretation.SelectPhysical(candidates);
         }
         catch (DllNotFoundException) { return null; }
         catch (EntryPointNotFoundException) { return null; }

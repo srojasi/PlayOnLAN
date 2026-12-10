@@ -7,6 +7,17 @@ public sealed record UpstreamObservation(UpstreamAvailability Availability, stri
 
 public static class UpstreamInterpretation
 {
+    // No adapter selection is needed when every identifiable physical WLAN is
+    // already offline. Multiple adapters with any other state remain ambiguous.
+    public static WlanSnapshot? SelectPhysical(IReadOnlyList<WlanSnapshot> candidates)
+    {
+        if (candidates.Any(candidate => candidate.InterfaceId == Guid.Empty) || candidates.Select(candidate => candidate.InterfaceId).Distinct().Count() != candidates.Count) return null;
+        if (candidates.Count == 1) return candidates[0];
+        if (candidates.Count > 1 && candidates.All(candidate => candidate.Availability == UpstreamAvailability.Offline))
+            return new(Guid.Empty, UpstreamAvailability.Offline, null);
+        return null;
+    }
+
     public static UpstreamObservation Interpret(IReadOnlyList<UpstreamCandidate> candidates, bool complete)
     {
         if (!complete || candidates.Any(c => !c.Known)) return new(UpstreamAvailability.Unavailable, null);

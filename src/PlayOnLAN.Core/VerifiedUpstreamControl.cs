@@ -58,7 +58,7 @@ public sealed class VerifiedUpstreamControl : IUpstreamControl
             var marks = ReadMarks();
             if (before.Version != marks.Version || verify != snapshot) return UpstreamPreparation.Failed;
             if (snapshot.Availability == UpstreamAvailability.Offline) return UpstreamPreparation.AlreadyOffline;
-            if (string.IsNullOrEmpty(snapshot.Profile)) return UpstreamPreparation.Failed;
+            if (snapshot.InterfaceId == Guid.Empty || string.IsNullOrEmpty(snapshot.Profile)) return UpstreamPreparation.Failed;
             cancellationToken.ThrowIfCancellationRequested();
             originalProfile = snapshot.Profile;
             requested = true;

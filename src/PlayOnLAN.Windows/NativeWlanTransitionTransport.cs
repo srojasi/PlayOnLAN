@@ -78,7 +78,7 @@ public sealed class NativeWlanTransitionTransport : IWlanTransitionTransport
     public WlanSnapshot? Capture()
     {
         var snapshot = new UpstreamDiscovery().CapturePhysical();
-        return snapshot is null ? null : new(snapshot.Id, snapshot.Availability, snapshot.Profile);
+        return snapshot;
     }
     public bool Disconnect(Guid interfaceId) => WlanDisconnect(handle, ref interfaceId, IntPtr.Zero) == 0;
     public bool Connect(Guid interfaceId, string profile)
