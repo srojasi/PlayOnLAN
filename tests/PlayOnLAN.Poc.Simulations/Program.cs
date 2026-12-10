@@ -2,6 +2,46 @@ using PlayOnLAN.Poc;
 
 int passed = 0;
 int failed = 0;
+await Run("unfinished connection attempt is not reported as restored", async () =>
+{
+    var native = new FakeWlanTransport();
+    var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native, TimeSpan.FromSeconds(1));
+    native.AfterDisconnect = () => { native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null }; native.Emit(PlayOnLAN.Core.WlanEventKind.Disconnected); };
+    Check(await control.DisconnectAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamPreparation.Disconnected);
+    native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Connected, Profile = "original" };
+    native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionStarted);
+    Check(await control.RestoreAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamRestoration.UserChangedNetwork);
+    Check(native.ConnectCalls == 0);
+    await control.CloseAsync();
+});
+await Run("older completion does not confirm a later connection attempt", async () =>
+{
+    var native = new FakeWlanTransport();
+    var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native, TimeSpan.FromSeconds(1));
+    native.AfterDisconnect = () => { native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null }; native.Emit(PlayOnLAN.Core.WlanEventKind.Disconnected); };
+    Check(await control.DisconnectAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamPreparation.Disconnected);
+    native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Connected, Profile = "original" };
+    native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionCompleted);
+    native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionStarted);
+    Check(await control.RestoreAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamRestoration.UserChangedNetwork && native.ConnectCalls == 0);
+    await control.CloseAsync();
+});
+await Run("later connection attempt prevents premature restore confirmation", async () =>
+{
+    var native = new FakeWlanTransport();
+    var control = new PlayOnLAN.Core.VerifiedUpstreamControl(native, TimeSpan.FromMilliseconds(80));
+    native.AfterDisconnect = () => { native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Offline, Profile = null }; native.Emit(PlayOnLAN.Core.WlanEventKind.Disconnected); };
+    native.AfterConnect = () =>
+    {
+        native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionStarted);
+        native.Snapshot = native.Snapshot! with { Availability = PlayOnLAN.Core.UpstreamAvailability.Connected, Profile = "original" };
+        native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionCompleted);
+        native.Emit(PlayOnLAN.Core.WlanEventKind.ConnectionStarted);
+    };
+    Check(await control.DisconnectAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamPreparation.Disconnected);
+    Check(await control.RestoreAsync(CancellationToken.None) == PlayOnLAN.Core.UpstreamRestoration.Failed);
+    await control.CloseAsync();
+});
 await Run("WLAN observation cleanup failure requires recovery before a disconnect", async () =>
 {
     var native = new FakeWlanTransport { CaptureCleanupFailure = true };

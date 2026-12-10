@@ -175,9 +175,15 @@ static int Main(string[] args)
             () => throw new PlayOnLAN.Core.UpstreamCleanupException());
         var cleanupRefresh = Find<Button>(cleanupFailureWindow, "UpstreamRefresh");
         var cleanupStatus = Find<TextBlock>(cleanupFailureWindow, "UpstreamStatusLabel");
+        var cleanupAction = Find<Button>(cleanupFailureWindow, "ActionButton");
+        var cleanupNetwork = Find<TextBlock>(cleanupFailureWindow, "NetworkStatus");
+        Click(cleanupAction);
+        WaitUntil(() => cleanupNetwork.Text == "Active");
         Click(cleanupRefresh);
         WaitUntil(() => cleanupRefresh.IsEnabled && cleanupStatus.Text.Contains("cleanup could not be confirmed", StringComparison.Ordinal));
-        Check(Find<Button>(cleanupFailureWindow, "ActionButton").IsEnabled);
+        Check(cleanupAction.IsEnabled && cleanupNetwork.Text == "Active");
+        Click(cleanupAction);
+        WaitUntil(() => cleanupAction.IsEnabled && cleanupNetwork.Text == "Not running");
         cleanupFailureWindow.Close();
         var failedRestore = new DesktopUpstream { Restoration = PlayOnLAN.Core.UpstreamRestoration.Failed };
         failedRestore.Complete(PlayOnLAN.Core.UpstreamPreparation.Disconnected);
