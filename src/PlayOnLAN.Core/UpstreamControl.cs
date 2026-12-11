@@ -1,7 +1,7 @@
 namespace PlayOnLAN.Core;
 
 public enum UpstreamPreparation { AlreadyOffline, Disconnected, Failed, Uncertain }
-public enum UpstreamRestoration { Restored, UserChangedNetwork, Failed }
+public enum UpstreamRestoration { Restored, UserChangedNetwork, Failed, ManualReconnectionRequired }
 
 // An observational handle could not be closed; no network state is implied.
 public sealed class UpstreamCleanupException : Exception
@@ -14,6 +14,7 @@ public sealed class UpstreamCleanupException : Exception
 // means one may still be in flight and must be treated as requiring manual recovery.
 public interface IUpstreamControl
 {
+    bool ManualReconnection => false;
     Task<UpstreamPreparation> DisconnectAsync(CancellationToken cancellationToken);
     Task<UpstreamRestoration> RestoreAsync(CancellationToken cancellationToken);
     Task CloseAsync() => Task.CompletedTask;
@@ -48,8 +49,12 @@ public sealed class SimulatedUpstreamControl : IUpstreamControl
 public sealed class DeferredUpstreamControl : IUpstreamControl
 {
     private readonly Lazy<Task<IUpstreamControl>> creation;
-    public DeferredUpstreamControl(Func<IUpstreamControl> factory) =>
+    public bool ManualReconnection { get; }
+    public DeferredUpstreamControl(Func<IUpstreamControl> factory, bool manualReconnection = false)
+    {
+        ManualReconnection = manualReconnection;
         creation = new Lazy<Task<IUpstreamControl>>(() => Task.Run(factory), LazyThreadSafetyMode.ExecutionAndPublication);
+    }
 
     public async Task<UpstreamPreparation> DisconnectAsync(CancellationToken cancellationToken)
     {
