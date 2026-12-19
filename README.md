@@ -8,7 +8,7 @@ PlayOnLAN is a native Windows companion for local game streaming. It creates a d
 
 The desktop supports configurable credentials, a Wi-Fi connection QR code, on-demand diagnostics, a system tray and optional upstream Wi-Fi restoration. PlayOnLAN is independent of its supported streaming projects.
 
-> **Release status:** v0.4.0 has passed the owner's physical acceptance tests and is being prepared for release. It is not yet published. [GitHub Releases](https://github.com/srojasi/PlayOnLAN/releases) contains the currently available version, v0.1.0; the v0.4 features described here are on the development branch until the owner publishes them.
+> **Release status:** v0.4.1, including the physically validated manual-reconnection option, is being prepared for release. It is not yet published. [GitHub Releases](https://github.com/srojasi/PlayOnLAN/releases) contains the current public prerelease, v0.1.0; the v0.4 features described here are on the development branch until the owner publishes them.
 
 ## Requirements and compatibility
 
@@ -18,7 +18,7 @@ The desktop supports configurable credentials, a Wi-Fi connection QR code, on-de
 
 ## Installation and first session
 
-When v0.4.0 is published, download its Windows x64 portable build from [GitHub Releases](https://github.com/srojasi/PlayOnLAN/releases), follow the release's installation instructions and launch `PlayOnLAN.Desktop.exe`. A normal launch does not start a network. Builds from source require the .NET 10 SDK specified in `global.json`:
+When v0.4.1 is published, download its Windows x64 portable build from [GitHub Releases](https://github.com/srojasi/PlayOnLAN/releases), follow the release's installation instructions and launch `PlayOnLAN.Desktop.exe`. A normal launch does not start a network. Builds from source require the .NET 10 SDK specified in `global.json`:
 
 ```powershell
 dotnet build src/PlayOnLAN.Desktop/PlayOnLAN.Desktop.csproj -c Release

@@ -6,6 +6,11 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationIcon>Assets/playonlan.ico</ApplicationIcon>
     <Product>PlayOnLAN</Product>
+    <Version>0.4.1</Version>
+    <AssemblyVersion>0.4.1.0</AssemblyVersion>
+    <FileVersion>0.4.1.0</FileVersion>
+    <InformationalVersion>0.4.1</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Description>Direct game streaming network companion</Description>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
