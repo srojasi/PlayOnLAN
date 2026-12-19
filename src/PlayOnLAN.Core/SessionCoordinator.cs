@@ -204,7 +204,7 @@ public sealed class SessionEngine
         lock (gate) restore = upstreamOwned && preparationCompleted && !preparationUncertain && detached && cleaned && publisherDetached && (outcome == ShutdownOutcome.NotStarted || lifecycle.StopConfirmed);
         if (restore)
         {
-            lock (gate) networkStatus = "Restoring upstream Wi-Fi";
+            lock (gate) networkStatus = upstream!.ManualReconnection ? "Checking upstream Wi-Fi" : "Restoring upstream Wi-Fi";
             Notify();
             var restoreDeadline = new CancellationTokenSource(timeout);
             try
@@ -217,6 +217,7 @@ public sealed class SessionEngine
                 {
                     UpstreamRestoration.Restored => "Upstream Wi-Fi restored",
                     UpstreamRestoration.UserChangedNetwork => "A network or profile change was left unchanged",
+                    UpstreamRestoration.ManualReconnectionRequired => "Upstream Wi-Fi disconnected; reconnect manually",
                     _ => "Upstream restoration failed; reconnect manually"
                 };
                 if (result == UpstreamRestoration.Failed) outcome = ShutdownOutcome.RecoveryRequired;

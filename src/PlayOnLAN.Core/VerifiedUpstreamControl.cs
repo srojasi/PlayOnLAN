@@ -14,6 +14,8 @@ public sealed class VerifiedUpstreamControl : IUpstreamControl
     private string? originalProfile;
     private readonly Guid selectedInterface;
     private readonly string? selectedDestination;
+    private readonly bool manualReconnection;
+    public bool ManualReconnection => manualReconnection;
     private bool waitingForOwnedDisconnect;
     private long ownedStarts, ownedCompletions, ownedRemovals, ownedProfileChanges, ownedUnmatchedTransitions;
     private bool owned;
@@ -21,12 +23,14 @@ public sealed class VerifiedUpstreamControl : IUpstreamControl
     private readonly record struct Marks(long Version, long Starts, long Completions, long Failures, long Disconnects, long Removals, long ProfileChanges, long UnmatchedTransitions, long LastStartVersion, long LastCompletionVersion, Task Signal);
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public VerifiedUpstreamControl(IWlanTransitionTransport transport, TimeSpan? deadline = null, Guid selectedInterface = default, string? selectedDestination = null)
+    public VerifiedUpstreamControl(IWlanTransitionTransport transport, TimeSpan? deadline = null, Guid selectedInterface = default, string? selectedDestination = null, bool manualReconnection = false)
     {
+        if (manualReconnection && (selectedInterface != Guid.Empty || selectedDestination is not null)) throw new ArgumentException("Manual reconnection cannot specify a destination or adapter.");
         this.transport = transport;
         this.deadline = deadline ?? TimeSpan.FromSeconds(8);
         this.selectedInterface = selectedInterface;
         this.selectedDestination = selectedDestination;
+        this.manualReconnection = manualReconnection;
         transport.Changed += OnChanged;
     }
     private void OnChanged(Guid id, WlanEventKind kind, string? profile)
@@ -39,7 +43,7 @@ public sealed class VerifiedUpstreamControl : IUpstreamControl
                 if (kind == WlanEventKind.ConnectionStarted) { starts++; lastStartVersion = version; }
                 if (kind is WlanEventKind.ConnectionCompleted or WlanEventKind.Disconnected)
                 {
-                    if (selectedDestination is not null && kind == WlanEventKind.Disconnected && waitingForOwnedDisconnect && !string.IsNullOrEmpty(profile))
+                    if ((selectedDestination is not null || manualReconnection) && kind == WlanEventKind.Disconnected && waitingForOwnedDisconnect && !string.IsNullOrEmpty(profile))
                     {
                         waitingForOwnedDisconnect = false;
                         disconnects++;
@@ -82,13 +86,13 @@ public sealed class VerifiedUpstreamControl : IUpstreamControl
                 var finalMarks = ReadMarks();
                 if (final != snapshot || finalMarks.Version != marks.Version) return UpstreamPreparation.Failed;
             }
-            else if (string.IsNullOrEmpty(snapshot.Profile)) return UpstreamPreparation.Failed;
+            else if (!manualReconnection && string.IsNullOrEmpty(snapshot.Profile)) return UpstreamPreparation.Failed;
             cancellationToken.ThrowIfCancellationRequested();
             lock (gate)
             {
                 if (version != marks.Version) return UpstreamPreparation.Failed;
                 originalProfile = selectedDestination ?? snapshot.Profile;
-                waitingForOwnedDisconnect = selectedDestination is not null;
+                waitingForOwnedDisconnect = selectedDestination is not null || manualReconnection;
             }
             requested = true;
             if (!transport.Disconnect(snapshot.InterfaceId))
@@ -134,7 +138,7 @@ public sealed class VerifiedUpstreamControl : IUpstreamControl
 
     public async Task<UpstreamRestoration> RestoreAsync(CancellationToken cancellationToken)
     {
-        if (!owned || originalProfile is null) return UpstreamRestoration.Failed;
+        if (!owned || (!manualReconnection && originalProfile is null)) return UpstreamRestoration.Failed;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -144,6 +148,11 @@ public sealed class VerifiedUpstreamControl : IUpstreamControl
             if (before.Version != after.Version || snapshot is null || snapshot.InterfaceId != tracked || after.Removals != ownedRemovals) return UpstreamRestoration.Failed;
             if (after.UnmatchedTransitions != ownedUnmatchedTransitions) return UpstreamRestoration.UserChangedNetwork;
             if (after.ProfileChanges != ownedProfileChanges) return UpstreamRestoration.UserChangedNetwork;
+            if (manualReconnection)
+            {
+                if (after.Starts != ownedStarts || snapshot.Availability == UpstreamAvailability.Connected) return UpstreamRestoration.UserChangedNetwork;
+                return snapshot.Availability == UpstreamAvailability.Offline ? UpstreamRestoration.ManualReconnectionRequired : UpstreamRestoration.Failed;
+            }
             if (after.Starts != ownedStarts)
             {
                 if (selectedDestination is not null) return UpstreamRestoration.UserChangedNetwork;
@@ -162,7 +171,7 @@ public sealed class VerifiedUpstreamControl : IUpstreamControl
                 if (verify != snapshot || verified.Version != after.Version) return UpstreamRestoration.UserChangedNetwork;
             }
             cancellationToken.ThrowIfCancellationRequested();
-            if (!transport.Connect(tracked, originalProfile)) return UpstreamRestoration.Failed;
+            if (!transport.Connect(tracked, originalProfile!)) return UpstreamRestoration.Failed;
             using var timer = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timer.CancelAfter(deadline);
             while (true)

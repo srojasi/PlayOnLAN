@@ -85,7 +85,9 @@ public partial class MainWindow : Window
                 if (productMode && RealMode.IsChecked == true)
                 {
                     string policy = ConnectionPolicy.SelectedIndex == 1
-                        ? SavedProfiles.SelectedItem is SavedWlanProfile
+                        ? ManualReconnection.IsChecked == true
+                            ? "Dedicated Gaming will disconnect upstream Wi-Fi if one physical adapter is unambiguous. PlayOnLAN will not reconnect it automatically, even if startup is cancelled or fails. You must reconnect manually in Windows."
+                            : SavedProfiles.SelectedItem is SavedWlanProfile
                             ? "Dedicated Gaming will disconnect the selected adapter and attempt to reconnect it to your chosen saved profile afterward. If recovery fails, reconnect manually in Windows."
                             : "Dedicated Gaming requires upstream Wi-Fi to be disconnected manually before starting. Reconnect it manually afterward."
                         : "Your existing upstream connection will be preserved; internet access is not shared with the client.";
@@ -118,10 +120,13 @@ public partial class MainWindow : Window
                 if (ConnectionPolicy.SelectedIndex == 1)
                 {
                     bool simulationForSession = simulated;
+                    bool manualForSession = ManualReconnection.IsChecked == true;
                     var destination = SavedProfiles.SelectedItem as SavedWlanProfile;
-                    var control = new DeferredUpstreamControl(() => !simulationForSession && destination is not null
-                        ? new VerifiedUpstreamControl(new NativeWlanTransitionTransport(destination.InterfaceId), selectedInterface: destination.InterfaceId, selectedDestination: destination.ProfileName)
-                        : createUpstreamControl(simulationForSession));
+                    var control = new DeferredUpstreamControl(() => !simulationForSession && manualForSession
+                        ? new VerifiedUpstreamControl(new NativeWlanTransitionTransport(), manualReconnection: true)
+                        : !simulationForSession && destination is not null
+                            ? new VerifiedUpstreamControl(new NativeWlanTransitionTransport(destination.InterfaceId), selectedInterface: destination.InterfaceId, selectedDestination: destination.ProfileName)
+                            : createUpstreamControl(simulationForSession), manualForSession);
                     Task preparation = current.StartDedicatedAsync(networkName, password, control);
                     Display();
                     ActionButton.IsEnabled = true;
@@ -160,8 +165,17 @@ public partial class MainWindow : Window
         MaskedPassword.IsEnabled = enabled;
         VisiblePassword.IsReadOnly = !enabled;
         ConnectionPolicy.IsEnabled = enabled;
-        RefreshSavedProfiles.IsEnabled = enabled;
-        SavedProfiles.IsEnabled = enabled;
+        ManualReconnection.IsEnabled = enabled;
+        RefreshSavedProfiles.IsEnabled = enabled && ManualReconnection.IsChecked != true;
+        SavedProfiles.IsEnabled = enabled && ManualReconnection.IsChecked != true;
+    }
+    private void OnManualReconnectionChanged(object sender, RoutedEventArgs e)
+    {
+        if (SavedProfiles is null || RefreshSavedProfiles is null) return;
+        bool manual = ManualReconnection.IsChecked == true;
+        if (manual) SavedProfiles.SelectedItem = null;
+        SavedProfiles.IsEnabled = !manual && session is null;
+        RefreshSavedProfiles.IsEnabled = !manual && session is null;
     }
     private async void OnRefreshSavedProfiles(object sender, RoutedEventArgs e)
     {
@@ -173,7 +187,7 @@ public partial class MainWindow : Window
             var profiles = simulation
                 ? new[] { new SavedWlanProfile(Guid.Parse("11111111-1111-1111-1111-111111111111"), "Simulated adapter", "Simulated profile") }
                 : await Task.Run(() => new UpstreamDiscovery().GetSavedProfiles());
-            if (session is not null || closing) return;
+            if (session is not null || closing || ManualReconnection.IsChecked == true) return;
             SavedProfiles.ItemsSource = profiles;
             SavedProfilesStatus.Text = profiles.Count == 0 ? "No saved profiles available. Disconnect and reconnect manually." : "Select a destination, or leave blank to disconnect and reconnect manually. The destination may differ from the current network.";
         }
@@ -181,7 +195,7 @@ public partial class MainWindow : Window
         {
             SavedProfilesStatus.Text = "Saved profiles are unavailable. Disconnect and reconnect Wi-Fi manually, or choose Keep Internet Connection.";
         }
-        finally { if (session is null && !closing) RefreshSavedProfiles.IsEnabled = true; }
+        finally { if (session is null && !closing && ManualReconnection.IsChecked != true) RefreshSavedProfiles.IsEnabled = true; }
     }
     private void OnPasswordChanged(object sender, RoutedEventArgs e)
     {
@@ -306,6 +320,8 @@ public partial class MainWindow : Window
         var presentation = SessionPresentation.From(state, session.PublisherStatus, session.PublisherError, session.LocalEndpoints);
         StateLabel.Text = $"{presentation.State}{(simulated ? " (simulated)" : "")}";
         StateDescription.Text = presentation.Description;
+        if (state == SessionState.RecoveryRequired && session.NetworkStatus == "Upstream Wi-Fi disconnected; reconnect manually")
+            StateDescription.Text += " PlayOnLAN disconnected Wi-Fi; reconnect manually in Windows.";
         if (state == SessionState.Stopping && session.NetworkStatus == "Upstream Wi-Fi requires manual preparation")
         {
             StateLabel.Text = "Dedicated Gaming not started";
@@ -349,7 +365,9 @@ public partial class MainWindow : Window
         RealMode.IsEnabled = true;
         SetEditingEnabled(true);
         StateLabel.Text = "Normal mode";
-        StateDescription.Text = current.NetworkStatus == "Upstream Wi-Fi requires manual preparation"
+        StateDescription.Text = current.NetworkStatus == "Upstream Wi-Fi disconnected; reconnect manually"
+            ? "PlayOnLAN disconnected Wi-Fi. Reconnect manually in Windows when ready."
+            : current.NetworkStatus == "Upstream Wi-Fi requires manual preparation"
             ? SavedProfiles.SelectedItem is null
                 ? "Disconnect Wi-Fi manually in Windows and retry, or select Keep Internet Connection. PlayOnLAN did not change Wi-Fi."
                 : "The selected adapter or profile was unavailable, or disconnection was denied. Refresh the profile list or disconnect Wi-Fi manually. PlayOnLAN did not change Wi-Fi."
